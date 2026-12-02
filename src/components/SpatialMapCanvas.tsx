@@ -1,11 +1,12 @@
 /**
- * 现代浅色精密地图画布（对标 Apple Maps / 高德雅灰极简 3D 风格）
- * 1. 配置 AMAP_JS_KEY 后自动切换高德 JS API 2.0 极简浅色 3D 建筑地图；
- * 2. 未配置 JS Key 时展示现代浅色 GCJ-02 矢量地理视窗（清晰路网网格、半透明等时圈多边形、白底悬浮药丸标牌），桌面与手机单指均可顺滑交互。
+ * 现代浅色精密空间地图画布（高德 JS API 2.0 真 3D 建筑模式 + 零配置矢量兜底双引擎）
+ * - 配置 AMAP_JS_KEY + AMAP_JS_SECURITY_CODE 后，启用高德 JS API 2.0 雅灰 3D 白模建筑地图、
+ *   真实路网等时圈多边形、高德实测周边竞品充电站交互散点（点击弹窗）、跨站去重连线、2D/3D 一键视角切换与自适应视野；
+ * - 未配置 JS Key 时自动启用浅色 GCJ-02 交互矢量视窗，确保零白屏。
  */
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { LocateFixed, Minus, Moon, Plus, Sun, Zap } from 'lucide-react';
+import { Box, LocateFixed, Minus, Moon, Plus, Sun, Zap } from 'lucide-react';
 import type { CandidateSiteAnalysis, LngLat, TimeLayerMode } from '../../shared/types';
 
 interface SpatialMapCanvasProps {
@@ -44,6 +45,14 @@ function scoreDotColor(score: number): string {
   return '#e11d48';
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
   city,
   zoneName,
@@ -61,17 +70,23 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
   const nightHeatId = `nightHeat_${uid}`;
   const dayHeatId = `dayHeat_${uid}`;
   const shadowId = `cardShadow_${uid}`;
+
   const [zoomScale, setZoomScale] = useState(1);
+  const [is3D, setIs3D] = useState(true);
   const [hoveredPoi, setHoveredPoi] = useState<{ name: string; sub: string; x: number; y: number } | null>(null);
   const [amapLoaded, setAmapLoaded] = useState(false);
   const [amapError, setAmapError] = useState<string | null>(null);
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: 720, height: 640 });
+
   const containerRef = useRef<HTMLDivElement | null>(null);
   const amapContainerRef = useRef<HTMLDivElement | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const amapInstanceRef = useRef<any>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const infoWindowRef = useRef<any>(null);
+  const lastCityRef = useRef<string>('');
 
-  // 动态响应容器尺寸，确保桌面横屏与手机竖屏下地图 100% 铺满且比例精准不裁切
+  // 自适应容器尺寸（仅用于矢量兜底画布）
   useEffect(() => {
     const el = containerRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
@@ -87,6 +102,7 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
     return () => ro.disconnect();
   }, []);
 
+  // 按需动态加载高德 JS API 2.0
   useEffect(() => {
     if (!amapJsKey?.trim()) {
       setAmapLoaded(false);
@@ -121,6 +137,33 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
     document.head.appendChild(script);
   }, [amapJsKey, amapJsSecurityCode]);
 
+  // 组件卸载时销毁高德地图实例，防止 WebGL 上下文泄漏
+  useEffect(() => {
+    return () => {
+      if (amapInstanceRef.current) {
+        try {
+          amapInstanceRef.current.destroy();
+        } catch {
+          // 忽略销毁异常
+        }
+        amapInstanceRef.current = null;
+      }
+    };
+  }, []);
+
+  // 2D / 3D 俯仰角平滑切换
+  useEffect(() => {
+    const map = amapInstanceRef.current;
+    if (!map) return;
+    try {
+      map.setPitch(is3D ? 48 : 0);
+      map.setRotation(is3D ? -10 : 0);
+    } catch {
+      // 忽略
+    }
+  }, [is3D]);
+
+  // 高德 JS API 2.0 3D 真地图图层渲染与数据联动
   useEffect(() => {
     if (!amapLoaded || !window.AMap || !amapContainerRef.current || sites.length === 0) return;
 
@@ -130,48 +173,155 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
     if (!amapInstanceRef.current) {
       amapInstanceRef.current = new AMap.Map(amapContainerRef.current, {
         viewMode: '3D',
-        pitch: 42,
-        rotation: -8,
-        zoom: 13.4,
+        pitch: is3D ? 42 : 0,
+        rotation: is3D ? -8 : 0,
+        zoom: 13.8,
         center: [selected.location.lng, selected.location.lat],
-        mapStyle: 'amap://styles/whitesmoke',
+        mapStyle: 'amap://styles/normal',
+        showBuildingBlock: true,
         buildingAnimation: true,
       });
-    } else {
-      amapInstanceRef.current.clearMap();
-      amapInstanceRef.current.setCenter([selected.location.lng, selected.location.lat]);
+      infoWindowRef.current = new AMap.InfoWindow({
+        offset: new AMap.Pixel(0, -14),
+        isCustom: false,
+      });
     }
 
     const map = amapInstanceRef.current;
+    map.clearMap();
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const fitTargets: any[] = [];
+
+    // 1. 绘制等时圈多边形（支持综合/夜间缺口/日间快充三态语义着色）
     sites.forEach((site, idx) => {
       const isSelected = site.id === selectedSiteId;
-      const palette = ISOCHRONE_PALETTE[idx % ISOCHRONE_PALETTE.length];
+      const isDedup = dedupSiteIds.includes(site.id);
+      const basePalette = ISOCHRONE_PALETTE[idx % ISOCHRONE_PALETTE.length];
+      const strokeColor =
+        timeLayer === 'night'
+          ? site.scores.nightGapScore >= 85
+            ? '#059669'
+            : '#0d9488'
+          : timeLayer === 'day'
+            ? site.scores.dayFastChargeScore >= 85
+              ? '#d97706'
+              : '#f59e0b'
+            : basePalette.stroke;
+      const fillColor =
+        timeLayer === 'night' ? '#10b981' : timeLayer === 'day' ? '#f59e0b' : basePalette.fill;
 
       if (site.isochronePolygon.length >= 3) {
         const poly = new AMap.Polygon({
           path: site.isochronePolygon.map((p) => [p.lng, p.lat]),
-          fillColor: palette.fill,
-          fillOpacity: isSelected ? 0.2 : 0.06,
-          strokeColor: palette.stroke,
-          strokeWeight: isSelected ? 2.5 : 1.2,
+          fillColor,
+          fillOpacity: isSelected ? 0.22 : isDedup ? 0.09 : 0.04,
+          strokeColor,
+          strokeWeight: isSelected ? 2.6 : isDedup ? 1.5 : 1,
           strokeStyle: isSelected ? 'solid' : 'dashed',
+          zIndex: isSelected ? 25 : 12,
         });
         poly.on('click', () => onSelectSite(site.id));
         map.add(poly);
+        if (isSelected) fitTargets.push(poly);
       }
+    });
 
+    // 2. 绘制跨站去重组合虚线连线
+    const activeDedupSites = sites.filter((s) => dedupSiteIds.includes(s.id));
+    for (let i = 0; i < activeDedupSites.length; i++) {
+      for (let j = i + 1; j < activeDedupSites.length; j++) {
+        const line = new AMap.Polyline({
+          path: [
+            [activeDedupSites[i].location.lng, activeDedupSites[i].location.lat],
+            [activeDedupSites[j].location.lng, activeDedupSites[j].location.lat],
+          ],
+          strokeColor: '#059669',
+          strokeWeight: 2.2,
+          strokeStyle: 'dashed',
+          strokeOpacity: 0.75,
+          zIndex: 30,
+        });
+        map.add(line);
+      }
+    }
+
+    // 3. 绘制高德实测周边竞品充电站与配套圆点（点击弹出真实详情 InfoWindow）
+    sites.forEach((site) => {
+      const isSelected = site.id === selectedSiteId;
+      site.nearbyPois.forEach((poi) => {
+        const isCharger = poi.category === 'charger_fast' || poi.category === 'charger_slow';
+        const fillColor =
+          poi.category === 'charger_fast'
+            ? '#e11d48'
+            : poi.category === 'charger_slow'
+              ? '#f97316'
+              : poi.category === 'residential'
+                ? '#10b981'
+                : '#3b82f6';
+        const circle = new AMap.CircleMarker({
+          center: [poi.lng, poi.lat],
+          radius: isCharger ? (isSelected ? 6 : 4) : isSelected ? 5 : 3.5,
+          strokeColor: '#ffffff',
+          strokeWeight: 1.5,
+          fillColor,
+          fillOpacity: isSelected ? 0.92 : 0.45,
+          zIndex: isSelected ? 40 : 20,
+          cursor: 'pointer',
+        });
+        circle.on('click', () => {
+          if (!infoWindowRef.current) return;
+          const badge = isCharger
+            ? poi.category === 'charger_fast'
+              ? '高德实测竞品快充站'
+              : '高德实测竞品慢充站'
+            : '周边商办/社区配套';
+          infoWindowRef.current.setContent(
+            `<div style="padding:4px 2px;font-family:-apple-system,PingFang SC,sans-serif;min-width:180px;">
+              <div style="font-size:12px;font-weight:700;color:#0f172a;">${escapeHtml(poi.name)}</div>
+              <div style="margin-top:4px;font-size:11px;color:#475569;">${badge} · 距候选点 <strong>${poi.distanceMeters}m</strong></div>
+              ${poi.address ? `<div style="margin-top:2px;font-size:10px;color:#94a3b8;">${escapeHtml(poi.address)}</div>` : ''}
+            </div>`
+          );
+          infoWindowRef.current.open(map, [poi.lng, poi.lat]);
+        });
+        map.add(circle);
+      });
+    });
+
+    // 4. 绘制候选超充站现代胶囊标牌
+    sites.forEach((site, idx) => {
+      const isSelected = site.id === selectedSiteId;
       const dot = scoreDotColor(site.scores.totalScore);
+      const label = isSelected
+        ? `#${idx + 1} ${escapeHtml(site.name.slice(0, 8))} · ${site.scores.totalScore}分`
+        : `#${idx + 1} · ${site.scores.totalScore}分`;
+
       const marker = new AMap.Marker({
         position: [site.location.lng, site.location.lat],
         title: site.name,
-        content: `<div style="display:flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;background:${isSelected ? '#0f172a' : '#ffffff'};color:${isSelected ? '#ffffff' : '#0f172a'};border:1.5px solid ${isSelected ? '#0f172a' : '#e2e8f0'};font-size:12px;font-weight:600;white-space:nowrap;box-shadow:0 4px 14px rgba(15,23,42,0.14);"><span style="width:8px;height:8px;border-radius:999px;background:${dot};display:inline-block;"></span><span>${site.scores.totalScore}分 · ${site.name.slice(0, 7)}</span></div>`,
-        offset: new AMap.Pixel(-55, -18),
+        zIndex: isSelected ? 120 : 80,
+        content: `<div style="display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;background:${isSelected ? '#0f172a' : '#ffffff'};color:${isSelected ? '#ffffff' : '#0f172a'};border:1.5px solid ${isSelected ? '#0f172a' : '#e2e8f0'};font-size:12px;font-weight:700;white-space:nowrap;box-shadow:0 6px 18px rgba(15,23,42,0.18);cursor:pointer;"><span style="width:8px;height:8px;border-radius:999px;background:${dot};display:inline-block;"></span><span>${label}</span></div>`,
+        anchor: 'bottom-center',
+        offset: new AMap.Pixel(0, -6),
       });
       marker.on('click', () => onSelectSite(site.id));
       map.add(marker);
+      fitTargets.push(marker);
     });
-  }, [amapLoaded, sites, selectedSiteId, timeLayer, onSelectSite]);
+
+    // 切换城市或首次进入时自动适配视野；同城点选则平滑飞镜
+    if (lastCityRef.current !== `${city}:${zoneName}`) {
+      lastCityRef.current = `${city}:${zoneName}`;
+      try {
+        map.setFitView(fitTargets, false, [80, 120, 60, 60], 14);
+      } catch {
+        map.setCenter([selected.location.lng, selected.location.lat]);
+      }
+    } else {
+      map.panTo([selected.location.lng, selected.location.lat]);
+    }
+  }, [amapLoaded, sites, selectedSiteId, dedupSiteIds, timeLayer, city, zoneName, onSelectSite, is3D]);
 
   const projection = useMemo(() => {
     const allPts: LngLat[] = [];
@@ -181,7 +331,7 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
       for (const poi of s.nearbyPois) allPts.push({ lng: poi.lng, lat: poi.lat });
     }
     if (allPts.length === 0) {
-      return { toXY: () => ({ x: 460, y: 290 }), centerLabel: '—' };
+      return { toXY: () => ({ x: 360, y: 300 }), centerLabel: '—' };
     }
     let minLng = Infinity;
     let maxLng = -Infinity;
@@ -229,24 +379,53 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
     return lines;
   }, [sites, dedupSiteIds]);
 
+  const handleZoomIn = () => {
+    if (amapLoaded && amapInstanceRef.current) {
+      amapInstanceRef.current.zoomIn();
+    } else {
+      setZoomScale((z) => Math.min(2.2, Number((z + 0.2).toFixed(2))));
+    }
+  };
+
+  const handleZoomOut = () => {
+    if (amapLoaded && amapInstanceRef.current) {
+      amapInstanceRef.current.zoomOut();
+    } else {
+      setZoomScale((z) => Math.max(0.6, Number((z - 0.2).toFixed(2))));
+    }
+  };
+
+  const handleResetView = () => {
+    if (amapLoaded && amapInstanceRef.current) {
+      try {
+        amapInstanceRef.current.setFitView(undefined, false, [80, 120, 60, 60], 14);
+      } catch {
+        if (selectedSite) {
+          amapInstanceRef.current.setZoomAndCenter(13.2, [selectedSite.location.lng, selectedSite.location.lat]);
+        }
+      }
+    } else {
+      setZoomScale(1);
+    }
+  };
+
   return (
     <div ref={containerRef} className="surface-card relative h-full w-full overflow-hidden rounded-2xl map-paper-grid">
-      {/* 顶部悬浮信息胶囊 + 日夜图层分段切换器 */}
+      {/* 顶部悬浮信息胶囊 + 日夜图层切换 */}
       <div className="pointer-events-none absolute top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2">
         <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-slate-200/90 bg-white/95 px-3 py-1.5 shadow-sm backdrop-blur">
           <span className="h-2 w-2 rounded-full bg-emerald-500" />
-          <span className="max-w-[170px] truncate text-xs font-semibold text-slate-900 sm:max-w-none">
+          <span className="max-w-[165px] truncate text-xs font-semibold text-slate-900 sm:max-w-none">
             {zoneName}
           </span>
           <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 tabular-nums">
             驾车 {travelTimeMinutes} 分钟等时圈
           </span>
-          <span className="hidden text-[11px] text-slate-400 xl:inline">
-            {amapLoaded ? '高德 JSAPI 2.0 3D 底图' : `GCJ-02 · ${projection.centerLabel}`}
+          <span className="hidden text-[11px] font-medium text-emerald-700 xl:inline">
+            {amapLoaded ? `高德 JSAPI 2.0 · ${is3D ? '3D 建筑' : '2D 平面'}` : `GCJ-02 · ${projection.centerLabel}`}
           </span>
         </div>
 
-        {/* 桌面端地图内悬浮图层切换 */}
         <div className="pointer-events-auto hidden items-center rounded-full border border-slate-200/90 bg-white/95 p-0.5 shadow-sm backdrop-blur sm:flex">
           {(
             [
@@ -298,7 +477,6 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
             </filter>
           </defs>
 
-          {/* 现代城市底图主干道示意肌理（按画布尺寸自适应铺满） */}
           <g stroke="#ffffff" strokeLinecap="round" opacity="0.88">
             <path d={`M -20 ${canvasSize.height * 0.24} Q ${canvasSize.width * 0.35} ${canvasSize.height * 0.3} ${canvasSize.width * 0.65} ${canvasSize.height * 0.22} T ${canvasSize.width + 20} ${canvasSize.height * 0.27}`} fill="none" strokeWidth="7" />
             <path d={`M -20 ${canvasSize.height * 0.66} Q ${canvasSize.width * 0.4} ${canvasSize.height * 0.61} ${canvasSize.width * 0.72} ${canvasSize.height * 0.69} T ${canvasSize.width + 20} ${canvasSize.height * 0.63}`} fill="none" strokeWidth="6" />
@@ -308,7 +486,6 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
             <path d={`M -20 ${canvasSize.height * 0.46} L ${canvasSize.width + 20} ${canvasSize.height * 0.48}`} fill="none" strokeWidth="3.5" opacity="0.7" />
           </g>
 
-          {/* 1. 驾车等时圈多边形（含真实千舆 97 点高精度轮廓） */}
           {sites.map((site, idx) => {
             const isSelected = site.id === selectedSiteId;
             const isDedup = dedupSiteIds.includes(site.id);
@@ -351,7 +528,6 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
             );
           })}
 
-          {/* 2. 多站跨点去重连线 */}
           {dedupPairLines.map(({ from, to }) => {
             const p1 = projection.toXY(from.location);
             const p2 = projection.toXY(to.location);
@@ -370,7 +546,6 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
             );
           })}
 
-          {/* 3. 真实周边竞品充电站与配套散点 */}
           {sites.map((site) => {
             const isSelected = site.id === selectedSiteId;
             return site.nearbyPois.map((poi) => {
@@ -411,7 +586,6 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
             });
           })}
 
-          {/* 4. 现代 Apple Maps 风格标牌（选中展开全名黑底胶囊，未选中用紧凑防遮挡白底胶囊） */}
           {sites.map((site, idx) => {
             const pt = projection.toXY(site.location);
             const isSelected = site.id === selectedSiteId;
@@ -419,27 +593,12 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
             const shortName = site.name.slice(0, 6);
             const pillText = isSelected ? `#${idx + 1} ${shortName} · ${site.scores.totalScore}分` : `#${idx + 1} · ${site.scores.totalScore}分`;
             const pillW = isSelected ? pillText.length * 10.6 + 26 : pillText.length * 9.5 + 24;
-            // 对垂直距离偏近的点位按序号做微幅错峰偏移，避免标牌叠加
             const offsetY = isSelected ? -38 : idx % 2 === 0 ? -34 : 12;
 
             return (
               <g key={`pin-${site.id}`} className="cursor-pointer" onClick={() => onSelectSite(site.id)}>
-                <circle
-                  cx={pt.x}
-                  cy={pt.y}
-                  r={isSelected ? 12 : 8}
-                  fill={dot}
-                  fillOpacity={isSelected ? 0.2 : 0.12}
-                />
-                <circle
-                  cx={pt.x}
-                  cy={pt.y}
-                  r={isSelected ? 5.5 : 4.2}
-                  fill={dot}
-                  stroke="#ffffff"
-                  strokeWidth={2.2}
-                />
-
+                <circle cx={pt.x} cy={pt.y} r={isSelected ? 12 : 8} fill={dot} fillOpacity={isSelected ? 0.2 : 0.12} />
+                <circle cx={pt.x} cy={pt.y} r={isSelected ? 5.5 : 4.2} fill={dot} stroke="#ffffff" strokeWidth={2.2} />
                 <g transform={`translate(${pt.x - pillW / 2}, ${pt.y + offsetY})`} filter={`url(#${shadowId})`}>
                   <rect
                     x={0}
@@ -452,13 +611,7 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
                     strokeWidth={1.2}
                   />
                   <circle cx={12} cy={13} r={3.6} fill={dot} />
-                  <text
-                    x={21}
-                    y={17}
-                    fill={isSelected ? '#ffffff' : '#0f172a'}
-                    fontSize={11.5}
-                    fontWeight={600}
-                  >
+                  <text x={21} y={17} fill={isSelected ? '#ffffff' : '#0f172a'} fontSize={11.5} fontWeight={600}>
                     {pillText}
                   </text>
                 </g>
@@ -466,22 +619,12 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
             );
           })}
 
-          {/* 悬停 POI 详情卡 */}
           {hoveredPoi && (
             <g
-              transform={`translate(${Math.min(640, Math.max(16, hoveredPoi.x + 12))}, ${Math.max(54, hoveredPoi.y - 30)})`}
+              transform={`translate(${Math.min(Math.max(16, canvasSize.width - 270), Math.max(16, hoveredPoi.x + 12))}, ${Math.max(54, hoveredPoi.y - 30)})`}
               filter={`url(#${shadowId})`}
             >
-              <rect
-                x={0}
-                y={-22}
-                width={260}
-                height={44}
-                rx={10}
-                fill="#ffffff"
-                stroke="#e2e8f0"
-                strokeWidth={1}
-              />
+              <rect x={0} y={-22} width={260} height={44} rx={10} fill="#ffffff" stroke="#e2e8f0" strokeWidth={1} />
               <text x={11} y={-5} fill="#0f172a" fontSize={11.5} fontWeight={600}>
                 {hoveredPoi.name.slice(0, 20)}
               </text>
@@ -493,9 +636,13 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
         </svg>
       )}
 
-      {/* 左下角：当前选中地块精炼摘要卡 */}
+      {/* 左下角：当前选中地块精炼摘要卡（底部预留空间完整露出高德地图版权标识） */}
       {selectedSite && (
-        <div className="absolute right-14 bottom-3 left-3 z-20 max-w-md rounded-2xl border border-slate-200/90 bg-white/95 px-3.5 py-2.5 shadow-md backdrop-blur sm:right-auto">
+        <div
+          className={`absolute right-14 left-3 z-20 max-w-md rounded-2xl border border-slate-200/90 bg-white/95 px-3.5 py-2.5 shadow-md backdrop-blur sm:right-auto ${
+            amapLoaded ? 'bottom-8' : 'bottom-3'
+          }`}
+        >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 truncate text-xs font-bold text-slate-900">
               <span
@@ -527,54 +674,60 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
               <span className="h-2 w-2 rounded-full bg-emerald-600" /> 优选地块
             </span>
             <span className="flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full bg-rose-500" /> 高德实测竞品快充
+              <span className="h-2 w-2 rounded-full bg-rose-500" /> 高德实测竞品快充（可点击）
             </span>
             <span className="flex items-center gap-1">
               <span className="h-2 w-2 rounded-full bg-blue-500" /> 商办/配套
             </span>
             <span className="ml-auto text-slate-400">
-              {selectedSite.sourceMode === 'LIVE_QIANYU'
-                ? '千舆实测等时圈 + 高德实测充电站'
-                : selectedSite.sourceMode === 'HYBRID_AMAP'
-                  ? '高德实测周边充电站'
-                  : '示范数据集'}
+              {amapLoaded ? '高德 3D 实时底图' : 'GCJ-02 矢量底图'}
             </span>
           </div>
         </div>
       )}
 
-      {/* 右下角：极简白色缩放按钮组 */}
-      {!amapLoaded && (
-        <div className="absolute right-3 bottom-3 z-20 flex flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white/95 shadow-sm backdrop-blur">
+      {/* 右下角：统一地图操控按钮组（真地图与矢量地图均支持，含 2D/3D 切换） */}
+      <div className="absolute right-3 bottom-3 z-20 flex flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white/95 shadow-sm backdrop-blur">
+        {amapLoaded && (
           <button
             type="button"
-            title="放大"
-            onClick={() => setZoomScale((z) => Math.min(2.2, Number((z + 0.2).toFixed(2))))}
-            className="flex h-9 w-9 items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+            title={is3D ? '切换 2D 俯视视角' : '切换 3D 立体视角'}
+            onClick={() => setIs3D((v) => !v)}
+            className={`flex h-9 w-9 items-center justify-center border-b border-slate-100 text-[11px] font-bold transition ${
+              is3D ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+            }`}
           >
-            <Plus className="h-4 w-4" />
+            {is3D ? '3D' : <Box className="h-3.5 w-3.5" />}
           </button>
-          <button
-            type="button"
-            title="复位"
-            onClick={() => setZoomScale(1)}
-            className="flex h-9 w-9 items-center justify-center border-y border-slate-100 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-          >
-            <LocateFixed className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            title="缩小"
-            onClick={() => setZoomScale((z) => Math.max(0.6, Number((z - 0.2).toFixed(2))))}
-            className="flex h-9 w-9 items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-          >
-            <Minus className="h-4 w-4" />
-          </button>
-          <div className="border-t border-slate-100 py-1 text-center text-[10px] font-medium text-slate-400">
-            {city.replace('市', '')}
-          </div>
+        )}
+        <button
+          type="button"
+          title="放大"
+          onClick={handleZoomIn}
+          className="flex h-9 w-9 items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+        >
+          <Plus className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          title="适配全部地块视野"
+          onClick={handleResetView}
+          className="flex h-9 w-9 items-center justify-center border-y border-slate-100 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+        >
+          <LocateFixed className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          title="缩小"
+          onClick={handleZoomOut}
+          className="flex h-9 w-9 items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+        >
+          <Minus className="h-4 w-4" />
+        </button>
+        <div className="border-t border-slate-100 py-1 text-center text-[10px] font-medium text-slate-400">
+          {city.replace('市', '')}
         </div>
-      )}
+      </div>
     </div>
   );
 };

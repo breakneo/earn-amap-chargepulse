@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: chargepulse-amap
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "8788"
+      - key: QIANYU_API_KEY
+        sync: false
+      - key: AMAP_WEB_KEY
+        sync: false
+      - key: AMAP_JS_KEY
+        sync: false
+      - key: AMAP_JS_SECURITY_CODE
+        sync: false

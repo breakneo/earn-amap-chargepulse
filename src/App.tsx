@@ -57,7 +57,23 @@ function zoneShortLabel(z: CityZoneAnalysis): string {
   return z.zoneName.slice(0, 8);
 }
 
+/** 响应式断点 Hook，确保全页任意时刻仅挂载唯一一份高德 3D WebGL 地图实例 */
+function useIsDesktop(): boolean {
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = () => setIsDesktop(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  return isDesktop;
+}
+
 export function App() {
+  const isDesktop = useIsDesktop();
   const [health, setHealth] = useState<HealthStatusResponse | null>(null);
   const [presetList, setPresetList] = useState<CityZoneAnalysis[]>([]);
   const [zone, setZone] = useState<CityZoneAnalysis | null>(null);
@@ -463,49 +479,49 @@ export function App() {
         </div>
       )}
 
-      {/* 主工作区 */}
+      {/* 主工作区（按视口单实例挂载，确保高德 3D WebGL 地图零资源浪费与零黑屏） */}
       {!zone || !selectedSite ? (
         <div className="flex flex-1 items-center justify-center gap-2 text-sm text-slate-500">
           <RefreshCw className="h-4 w-4 animate-spin text-emerald-600" />
           <span>正在加载高德空间智能选址数据…</span>
         </div>
+      ) : isDesktop ? (
+        /* 桌面端（>=1024px）：呼吸感三栏工作台 */
+        <main className="grid flex-1 grid-cols-12 gap-3.5 overflow-hidden p-3.5">
+          <section className="col-span-3 overflow-hidden">{renderSiteListPanel(false)}</section>
+          <section className="col-span-5 overflow-hidden">
+            <SpatialMapCanvas
+              city={zone.city}
+              zoneName={zone.zoneName}
+              sites={zone.sites}
+              selectedSiteId={selectedSite.id}
+              dedupSiteIds={dedupSiteIds}
+              timeLayer={timeLayer}
+              travelTimeMinutes={travelTimeMinutes}
+              amapJsKey={effectiveAmapJsKey}
+              amapJsSecurityCode={effectiveAmapSecurity}
+              onSelectSite={(id) => setSelectedSiteId(id)}
+              onChangeTimeLayer={setTimeLayer}
+            />
+          </section>
+          <section className="col-span-4 overflow-hidden">
+            <AnalyticsPanel
+              zone={zone}
+              selectedSite={selectedSite}
+              financialConfig={financialConfig}
+              health={health}
+              onChangeFinancialConfig={(nextCfg) => {
+                setFinancialConfig(nextCfg);
+                void reloadZone({ finCfg: nextCfg });
+              }}
+              onOpenPersonalMap={() => void handleOpenPersonalMap()}
+            />
+          </section>
+        </main>
       ) : (
         <>
-          {/* 桌面端（>=1024px）：呼吸感三栏工作台 */}
-          <main className="hidden flex-1 gap-3.5 overflow-hidden p-3.5 lg:grid lg:grid-cols-12">
-            <section className="overflow-hidden lg:col-span-3">{renderSiteListPanel(false)}</section>
-            <section className="overflow-hidden lg:col-span-5">
-              <SpatialMapCanvas
-                city={zone.city}
-                zoneName={zone.zoneName}
-                sites={zone.sites}
-                selectedSiteId={selectedSite.id}
-                dedupSiteIds={dedupSiteIds}
-                timeLayer={timeLayer}
-                travelTimeMinutes={travelTimeMinutes}
-                amapJsKey={effectiveAmapJsKey}
-                amapJsSecurityCode={effectiveAmapSecurity}
-                onSelectSite={(id) => setSelectedSiteId(id)}
-                onChangeTimeLayer={setTimeLayer}
-              />
-            </section>
-            <section className="overflow-hidden lg:col-span-4">
-              <AnalyticsPanel
-                zone={zone}
-                selectedSite={selectedSite}
-                financialConfig={financialConfig}
-                health={health}
-                onChangeFinancialConfig={(nextCfg) => {
-                  setFinancialConfig(nextCfg);
-                  void reloadZone({ finCfg: nextCfg });
-                }}
-                onOpenPersonalMap={() => void handleOpenPersonalMap()}
-              />
-            </section>
-          </main>
-
           {/* 手机端（<1024px）：单屏沉浸视图 + 底部 4-Tab 原生导航 */}
-          <main className="flex-1 overflow-hidden p-2.5 lg:hidden">
+          <main className="flex-1 overflow-hidden p-2.5">
             {mobileTab === 'map' && (
               <SpatialMapCanvas
                 city={zone.city}
@@ -553,7 +569,7 @@ export function App() {
           </main>
 
           {/* 手机端底部固定导航栏（支持全面屏安全区） */}
-          <nav className="grid shrink-0 grid-cols-4 border-t border-slate-200 bg-white/95 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
+          <nav className="grid shrink-0 grid-cols-4 border-t border-slate-200 bg-white/95 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur">
             {(
               [
                 { id: 'map', label: '空间地图', icon: MapIcon },
