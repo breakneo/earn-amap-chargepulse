@@ -367,21 +367,33 @@ export async function generateInspectionPersonalMap(params: {
   let sourceMode: DataSourceMode = 'SHOWCASE_PRESET';
 
   const qianyu = new QianyuClient({ apiKey: params.keys?.qianyuApiKey });
+  const amap = new AmapMcpClient({ apiKey: params.keys?.amapWebKey });
   if (qianyu.isConfigured()) {
     try {
-      const res = await qianyu.createPersonalMap(
-        params.orgName,
-        ordered.map((s) => ({
-          name: `${s.name}（${s.scores.totalScore}分·${s.scores.recommendedArchetype}）`,
-          lon: s.location.lng,
-          lat: s.location.lat,
-          ...(s.poiId ? { poiId: s.poiId } : {}),
-        }))
-      );
-      if (res.schemaUrl) {
-        schemaUrl = res.schemaUrl;
-        creditsCost = 1;
-        sourceMode = 'LIVE_QIANYU';
+      // 千舆 personal_map 强校验 poiId 必填；若缺失则自动通过高德周边检索就近有效 POI ID
+      const resolvedPoints: Array<{ name: string; lon: number; lat: number; poiId: string }> = [];
+      for (const s of ordered) {
+        let validPoiId = s.poiId?.trim() || '';
+        if (!validPoiId && amap.isConfigured()) {
+          const nearby = await amap.searchNearbyChargers(s.location, 800);
+          validPoiId = nearby[0]?.id || '';
+        }
+        if (validPoiId) {
+          resolvedPoints.push({
+            name: `${s.name}（${s.scores.totalScore}分）`,
+            lon: s.location.lng,
+            lat: s.location.lat,
+            poiId: validPoiId,
+          });
+        }
+      }
+      if (resolvedPoints.length > 0) {
+        const res = await qianyu.createPersonalMap(params.orgName, resolvedPoints);
+        if (res.schemaUrl) {
+          schemaUrl = res.schemaUrl;
+          creditsCost = 1;
+          sourceMode = 'LIVE_QIANYU';
+        }
       }
     } catch {
       // 自动回退高德标准 URI 唤端链接

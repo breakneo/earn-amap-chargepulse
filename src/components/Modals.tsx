@@ -1,7 +1,7 @@
 /**
- * 充翼交互弹窗组件：
- * 1. PersonalMapModal：高德 App 专属实地踏勘地图与二维码弹窗
- * 2. LiveConfigModal：高德双擎（千舆 OpenAPI/MCP + 高德标准 MCP + JSAPI 2.0）实时密钥配置与自定义地块分析弹窗
+ * 现代浅色 SaaS 弹窗与抽屉：
+ * 1. PersonalMapModal：高德 App 专属实地踏勘地图与二维码
+ * 2. LiveConfigModal：高德双擎实时配置与任意城市自定义地块测算
  */
 
 import React, { useState } from 'react';
@@ -18,68 +18,70 @@ export const PersonalMapModal: React.FC<PersonalMapModalProps> = ({ data, loadin
   if (!data && !loading) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="glass-panel relative w-full max-w-lg rounded-2xl p-5">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 p-0 backdrop-blur-xs sm:items-center sm:p-4">
+      <div className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-2xl">
         <button
           type="button"
           onClick={onClose}
-          className="absolute top-4 right-4 rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+          className="absolute top-4 right-4 rounded-full p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
         >
           <X className="h-4 w-4" />
         </button>
 
-        <div className="flex items-center gap-2 text-sm font-bold text-white">
-          <QrCode className="h-4 w-4 text-cyan-400" />
+        <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+          <QrCode className="h-4 w-4 text-emerald-600" />
           <span>高德 App 实地踏勘专属地图</span>
         </div>
 
         {loading || !data ? (
-          <div className="py-12 text-center text-xs text-slate-300">正在调用高德千舆 personal_map 生成踏勘路线与二维码…</div>
+          <div className="py-12 text-center text-xs text-slate-500">
+            正在调用高德千舆 personal_map 生成踏勘路线与二维码…
+          </div>
         ) : (
           <div className="mt-4 space-y-4">
-            <div className="flex flex-col items-center gap-3 rounded-xl border border-cyan-500/20 bg-[#070d1b] p-4 sm:flex-row">
+            <div className="flex flex-col items-center gap-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:flex-row">
               <img
                 src={data.qrCodeDataUrl}
                 alt="高德踏勘专属地图二维码"
-                className="h-36 w-36 rounded-xl bg-white p-1.5"
+                className="h-36 w-36 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xs"
               />
-              <div className="flex-1 space-y-2 text-xs">
-                <div className="font-semibold text-cyan-300">{data.orgName}</div>
-                <p className="text-[11px] leading-relaxed text-slate-300">
-                  手机打开高德地图扫码，即可直接查看全部 {data.pointCount} 个候选超充地块并一键发起驾车实地踏勘导航。
+              <div className="flex-1 space-y-2 text-center text-xs sm:text-left">
+                <div className="font-bold text-slate-900">{data.orgName}</div>
+                <p className="leading-relaxed text-slate-500">
+                  打开手机高德地图扫码或点击按钮，即可查看全部 {data.pointCount} 处优选超充地块并一键发起驾车实地踏勘导航。
                 </p>
-                <div className="flex flex-wrap gap-2 pt-1">
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1 sm:justify-start">
                   <a
                     href={data.schemaUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-lg bg-cyan-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-cyan-400"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 font-semibold text-white hover:bg-slate-800"
                   >
-                    <ExternalLink className="h-3.5 w-3.5" /> 打开高德地图链接
+                    <ExternalLink className="h-3.5 w-3.5" /> 打开高德地图
                   </a>
-                  <span className="rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] text-slate-300">
-                    {data.sourceMode === 'LIVE_QIANYU' ? '千舆 personal_map (-1 积分)' : '高德标准 URI 唤端'}
+                  <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
+                    {data.sourceMode === 'LIVE_QIANYU' ? '千舆 personal_map 实测 (-1 积分)' : '高德标准 URI 唤端'}
                   </span>
                 </div>
               </div>
             </div>
 
             <div className="space-y-1.5">
-              <div className="text-xs font-semibold text-slate-300">推荐踏勘先后顺序</div>
-              <div className="max-h-44 space-y-1.5 overflow-y-auto">
+              <div className="text-xs font-semibold text-slate-700">推荐踏勘先后顺序</div>
+              <div className="max-h-48 space-y-1.5 overflow-y-auto">
                 {data.points.map((pt) => (
                   <div
                     key={pt.order}
-                    className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#070d1b] px-3 py-2 text-xs"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-3 py-2.5 text-xs"
                   >
-                    <div className="flex items-center gap-2">
-                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-cyan-500/20 font-mono text-[11px] font-bold text-cyan-300">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white tabular-nums">
                         {pt.order}
                       </span>
-                      <span className="font-medium text-slate-100">{pt.name}</span>
+                      <span className="truncate font-medium text-slate-900">{pt.name}</span>
                     </div>
-                    <span className="text-[11px] text-amber-300">
-                      {pt.score}分 · {pt.archetype}
+                    <span className="shrink-0 text-[11px] font-medium text-emerald-700 tabular-nums">
+                      {pt.score}分
                     </span>
                   </div>
                 ))}
@@ -96,6 +98,7 @@ interface LiveConfigModalProps {
   open: boolean;
   keys: RuntimeKeyOverride;
   useLiveApi: boolean;
+  serverConfigured: { qianyu: boolean; amapWeb: boolean; amapJs: boolean };
   onClose: () => void;
   onSaveKeys: (keys: RuntimeKeyOverride, useLiveApi: boolean) => void;
   onRunCustomAnalysis: (params: {
@@ -110,6 +113,7 @@ export const LiveConfigModal: React.FC<LiveConfigModalProps> = ({
   open,
   keys,
   useLiveApi,
+  serverConfigured,
   onClose,
   onSaveKeys,
   onRunCustomAnalysis,
@@ -125,99 +129,108 @@ export const LiveConfigModal: React.FC<LiveConfigModalProps> = ({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="glass-panel relative max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl p-5">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 p-0 backdrop-blur-xs sm:items-center sm:p-4">
+      <div className="relative max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-2xl">
         <button
           type="button"
           onClick={onClose}
-          className="absolute top-4 right-4 rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+          className="absolute top-4 right-4 rounded-full p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
         >
           <X className="h-4 w-4" />
         </button>
 
-        <div className="flex items-center gap-2 text-sm font-bold text-white">
-          <KeyRound className="h-4 w-4 text-cyan-400" />
-          <span>高德双擎实时接入与自定义城市选址</span>
+        <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+          <KeyRound className="h-4 w-4 text-emerald-600" />
+          <span>高德双擎实时配置与自定义选址</span>
         </div>
 
-        <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-500/20 bg-emerald-950/20 px-3 py-2 text-[11px] text-emerald-200">
-          <ShieldCheck className="h-4 w-4 shrink-0" />
-          <span>密钥仅保存在当前浏览器内存并透传至本地后端调用高德接口，不会写入代码仓或公共存储。</span>
+        <div className="mt-3 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2.5 text-xs text-emerald-900">
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+          <div>
+            <div>
+              服务端当前已就绪：
+              <strong className="mx-1">{serverConfigured.qianyu ? '✓ 高德千舆 OpenAPI' : '○ 千舆未配置'}</strong>
+              <strong className="mx-1">{serverConfigured.amapWeb ? '✓ 高德标准 MCP' : '○ 标准 MCP 未配置'}</strong>
+              <strong className="mx-1">{serverConfigured.amapJs ? '✓ JSAPI 3D 底图' : '○ 使用内置矢量底图'}</strong>
+            </div>
+            <div className="mt-0.5 text-[11px] text-emerald-800/80">
+              下方留空将自动复用服务端 `.env` 密钥；临时填写的密钥仅存当前内存，不会写入代码仓。
+            </div>
+          </div>
         </div>
 
-        {/* 密钥配置区 */}
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           <label className="space-y-1 text-xs">
-            <span className="text-slate-300">高德千舆 OpenAPI Key（lbsai.amap.com/open-api）</span>
+            <span className="font-medium text-slate-700">千舆 OpenAPI Key（可选覆盖）</span>
             <input
               type="password"
               value={localKeys.qianyuApiKey ?? ''}
               onChange={(e) => setLocalKeys({ ...localKeys, qianyuApiKey: e.target.value })}
-              placeholder="输入 QIANYU_API_KEY 激活等时圈/去重画像"
-              className="w-full rounded-lg border border-slate-700 bg-[#070d1b] px-3 py-2 text-xs text-white outline-none focus:border-cyan-400"
+              placeholder={serverConfigured.qianyu ? '服务端已配置，留空即可复用' : '填入 QIANYU_API_KEY'}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-slate-400 focus:bg-white"
             />
           </label>
           <label className="space-y-1 text-xs">
-            <span className="text-slate-300">高德开放平台 Web/MCP Key（console.amap.com）</span>
+            <span className="font-medium text-slate-700">高德 Web / MCP Key（可选覆盖）</span>
             <input
               type="password"
               value={localKeys.amapWebKey ?? ''}
               onChange={(e) => setLocalKeys({ ...localKeys, amapWebKey: e.target.value })}
-              placeholder="输入 AMAP_WEB_KEY 激活竞品桩扫描/天气"
-              className="w-full rounded-lg border border-slate-700 bg-[#070d1b] px-3 py-2 text-xs text-white outline-none focus:border-cyan-400"
+              placeholder={serverConfigured.amapWeb ? '服务端已配置，留空即可复用' : '填入 AMAP_WEB_KEY'}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-slate-400 focus:bg-white"
             />
           </label>
           <label className="space-y-1 text-xs">
-            <span className="text-slate-300">高德 JS API 2.0 Key（可选，激活 3D 城市建筑）</span>
+            <span className="font-medium text-slate-700">高德 Web端 JS API Key（可选，开 3D 建筑）</span>
             <input
               type="text"
               value={localKeys.amapJsKey ?? ''}
               onChange={(e) => setLocalKeys({ ...localKeys, amapJsKey: e.target.value })}
-              placeholder="不填则使用内置暗黑矢量地图"
-              className="w-full rounded-lg border border-slate-700 bg-[#070d1b] px-3 py-2 text-xs text-white outline-none focus:border-cyan-400"
+              placeholder="console.amap.com 添加 Web端(JS API) Key"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-slate-400 focus:bg-white"
             />
           </label>
           <label className="space-y-1 text-xs">
-            <span className="text-slate-300">高德 JSAPI 安全密钥 securityJsCode（可选）</span>
+            <span className="font-medium text-slate-700">高德 JSAPI 安全密钥 jscode（可选）</span>
             <input
               type="password"
               value={localKeys.amapJsSecurityCode ?? ''}
               onChange={(e) => setLocalKeys({ ...localKeys, amapJsSecurityCode: e.target.value })}
-              placeholder="配合 JS API 2.0 Key 使用"
-              className="w-full rounded-lg border border-slate-700 bg-[#070d1b] px-3 py-2 text-xs text-white outline-none focus:border-cyan-400"
+              placeholder="与 JS API Key 同行复制"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-slate-400 focus:bg-white"
             />
           </label>
         </div>
 
-        <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-slate-200">
+        <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-slate-700">
           <input
             type="checkbox"
             checked={localLive}
             onChange={(e) => setLocalLive(e.target.checked)}
-            className="h-4 w-4 accent-cyan-400"
+            className="h-4 w-4 rounded accent-emerald-600"
           />
-          <span>启用高德千舆 + 标准 MCP 实时计算模式（命中缓存自动 0 积分免扣）</span>
+          <span>开启实时高德千舆 + MCP 现算（将按算子扣减参赛积分，相同参数 30 分钟内自动缓存免扣）</span>
         </label>
 
-        {/* 自定义任意城市地块发起评估 */}
-        <div className="mt-5 border-t border-slate-800 pt-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-cyan-300">
-              <MapPin className="h-3.5 w-3.5" />
-              <span>或输入任意城市 2–5 处自定义候选地块立即测算</span>
+        {/* 自定义任意城市地块 */}
+        <div className="mt-5 border-t border-slate-100 pt-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+              <MapPin className="h-3.5 w-3.5 text-emerald-600" />
+              <span>自定义任意城市 2–5 处候选地块测算</span>
             </div>
             <input
               type="text"
               value={customCity}
               onChange={(e) => setCustomCity(e.target.value)}
-              className="w-28 rounded-lg border border-slate-700 bg-[#070d1b] px-2.5 py-1 text-xs text-white outline-none focus:border-cyan-400"
-              placeholder="目标城市"
+              className="w-24 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-slate-400"
+              placeholder="城市"
             />
           </div>
 
           <div className="mt-2.5 space-y-2">
             {customSites.map((s, idx) => (
-              <div key={idx} className="flex gap-2">
+              <div key={idx} className="flex flex-col gap-2 sm:flex-row">
                 <input
                   type="text"
                   value={s.name}
@@ -227,28 +240,30 @@ export const LiveConfigModal: React.FC<LiveConfigModalProps> = ({
                     setCustomSites(next);
                   }}
                   placeholder="候选站名"
-                  className="w-1/3 rounded-lg border border-slate-700 bg-[#070d1b] px-2.5 py-1.5 text-xs text-white outline-none focus:border-cyan-400"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-slate-400 sm:w-1/3"
                 />
-                <input
-                  type="text"
-                  value={s.address}
-                  onChange={(e) => {
-                    const next = [...customSites];
-                    next[idx] = { ...next[idx], address: e.target.value };
-                    setCustomSites(next);
-                  }}
-                  placeholder="详细地址或地标"
-                  className="flex-1 rounded-lg border border-slate-700 bg-[#070d1b] px-2.5 py-1.5 text-xs text-white outline-none focus:border-cyan-400"
-                />
-                {customSites.length > 2 && (
-                  <button
-                    type="button"
-                    onClick={() => setCustomSites(customSites.filter((_, i) => i !== idx))}
-                    className="rounded-lg border border-slate-700 p-1.5 text-slate-400 hover:text-rose-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
+                <div className="flex flex-1 gap-2">
+                  <input
+                    type="text"
+                    value={s.address}
+                    onChange={(e) => {
+                      const next = [...customSites];
+                      next[idx] = { ...next[idx], address: e.target.value };
+                      setCustomSites(next);
+                    }}
+                    placeholder="详细地址或地标"
+                    className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-slate-400"
+                  />
+                  {customSites.length > 2 && (
+                    <button
+                      type="button"
+                      onClick={() => setCustomSites(customSites.filter((_, i) => i !== idx))}
+                      className="rounded-xl border border-slate-200 px-2.5 text-slate-400 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -257,23 +272,23 @@ export const LiveConfigModal: React.FC<LiveConfigModalProps> = ({
             <button
               type="button"
               onClick={() => setCustomSites([...customSites, { name: '', address: '' }])}
-              className="mt-2 inline-flex items-center gap-1 text-xs text-cyan-300 hover:text-cyan-200"
+              className="mt-2.5 inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-800"
             >
               <Plus className="h-3.5 w-3.5" /> 新增候选地块
             </button>
           )}
         </div>
 
-        <div className="mt-5 flex flex-wrap justify-end gap-2">
+        <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <button
             type="button"
             onClick={() => {
               onSaveKeys(localKeys, localLive);
               onClose();
             }}
-            className="rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-4 py-2 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25"
+            className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
-            仅保存配置并应用到当前战区
+            保存配置并应用
           </button>
           <button
             type="button"
@@ -288,9 +303,9 @@ export const LiveConfigModal: React.FC<LiveConfigModalProps> = ({
               });
               onClose();
             }}
-            className="rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-4 py-2 text-xs font-bold text-white hover:brightness-110"
+            className="rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
           >
-            立即分析上述自定义地块
+            立即测算自定义地块
           </button>
         </div>
       </div>

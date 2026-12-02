@@ -333,7 +333,12 @@ export class QianyuClient {
         { taskId, ...(taskType ? { taskType } : {}) },
         { toolName: 'get_task_status', label: `轮询任务状态 (${taskId.slice(0, 8)})`, unitCredits: 0, cacheable: false }
       );
-      if (statusData.phase === 'DONE' || statusData.status === 2 || statusData.percent === 100) {
+      if (
+        statusData.phase === 'COMPLETED' ||
+        statusData.phase === 'DONE' ||
+        statusData.status === 2 ||
+        statusData.percent === 100
+      ) {
         break;
       }
       if (statusData.phase === 'FAILED' || statusData.status === 3 || statusData.status === -1) {

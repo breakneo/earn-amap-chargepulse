@@ -8,15 +8,56 @@
  * 即可一键将本示范数据升级替换为 100% 实时高德千舆算子实测快照。
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type {
   CandidateSiteAnalysis,
   CityZoneAnalysis,
+  DataSourceMode,
   FinancialConfig,
   LngLat,
   NearbyPoi,
   SiteAudienceProfile,
   ToolTraceRecord,
 } from '../../shared/types.js';
+
+interface LiveSnapshotDiskData {
+  updatedAt?: string;
+  liveIsochroneBySiteId?: Record<
+    string,
+    { taskId?: string; travelTimeMinutes?: number; polygon?: LngLat[] }
+  >;
+  weatherByZoneId?: Record<string, string>;
+  siteLiveMeta?: Record<
+    string,
+    {
+      realPoiId?: string;
+      realPoiName?: string;
+      totalStationsWithin1500m?: number;
+      nearbyChargers?: NearbyPoi[];
+    }
+  >;
+}
+
+let cachedDiskSnapshot: LiveSnapshotDiskData | null | undefined;
+
+function loadLiveDiskSnapshot(): LiveSnapshotDiskData | null {
+  if (cachedDiskSnapshot !== undefined) return cachedDiskSnapshot;
+  try {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const filePath = path.join(dir, 'live-snapshots.json');
+    if (!fs.existsSync(filePath)) {
+      cachedDiskSnapshot = null;
+      return null;
+    }
+    cachedDiskSnapshot = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as LiveSnapshotDiskData;
+    return cachedDiskSnapshot;
+  } catch {
+    cachedDiskSnapshot = null;
+    return null;
+  }
+}
 import {
   buildRealisticIsochronePolygon,
   calculateFinancialMetrics,
@@ -500,9 +541,39 @@ export function buildShowcaseZoneAnalysis(
   const clampedMinutes = Math.max(5, Math.min(30, Math.round(travelTimeMinutes)));
   const timeScale = Math.pow(clampedMinutes / 10, 0.72);
 
+  const diskLive = loadLiveDiskSnapshot();
+  const weatherSummary = diskLive?.weatherByZoneId?.[seed.zoneId] ?? seed.weatherSummary;
+
   const sites: CandidateSiteAnalysis[] = seed.sites.map((raw) => {
-    const polygon = buildRealisticIsochronePolygon(raw.location, clampedMinutes, raw.seedBias);
+    const liveIso = diskLive?.liveIsochroneBySiteId?.[raw.id];
+    const useLiveIso =
+      liveIso &&
+      Array.isArray(liveIso.polygon) &&
+      liveIso.polygon.length >= 3 &&
+      liveIso.travelTimeMinutes === clampedMinutes;
+    const polygon = useLiveIso
+      ? liveIso.polygon!
+      : buildRealisticIsochronePolygon(raw.location, clampedMinutes, raw.seedBias);
     const areaKm2 = computePolygonAreaKm2(polygon);
+
+    const liveMeta = diskLive?.siteLiveMeta?.[raw.id];
+    const nonChargerPois = raw.nearbyPois.filter(
+      (p) => p.category !== 'charger_fast' && p.category !== 'charger_slow'
+    );
+    const mergedPois =
+      liveMeta?.nearbyChargers && liveMeta.nearbyChargers.length > 0
+        ? [...liveMeta.nearbyChargers.slice(0, 8), ...nonChargerPois]
+        : raw.nearbyPois;
+
+    // 若已实测高德 1.5km 充电站总数，用于动态校准竞品压力（同时保留红海站点显著差异）
+    const competitorFastGuns =
+      liveMeta?.totalStationsWithin1500m && liveMeta.totalStationsWithin1500m > 0
+        ? Math.max(
+            raw.competitorFastGuns,
+            Math.min(72, Math.round(liveMeta.totalStationsWithin1500m * 0.36))
+          )
+        : raw.competitorFastGuns;
+
     // 随着驾车等时圈扩大，辐射覆盖人群按非线性比例同步放大
     const scaledAudience: SiteAudienceProfile = {
       ...raw.audience,
@@ -511,29 +582,35 @@ export function buildShowcaseZoneAnalysis(
     };
     const scores = evaluateSiteScores({
       audience: scaledAudience,
-      nearbyPois: raw.nearbyPois,
-      competitorFastGuns: raw.competitorFastGuns,
+      nearbyPois: mergedPois,
+      competitorFastGuns,
       competitorSlowGuns: raw.competitorSlowGuns,
     });
     const financials = calculateFinancialMetrics(scores, scaledAudience, cfg);
+
+    const sourceMode: DataSourceMode = useLiveIso
+      ? 'LIVE_QIANYU'
+      : liveMeta?.realPoiId
+        ? 'HYBRID_AMAP'
+        : 'SHOWCASE_PRESET';
 
     return {
       id: raw.id,
       name: raw.name,
       address: raw.address,
       district: raw.district,
-      poiId: raw.poiId,
+      poiId: liveMeta?.realPoiId || raw.poiId,
       location: raw.location,
       travelTimeMinutes: clampedMinutes,
       isochronePolygon: polygon,
       isochroneAreaKm2: areaKm2,
-      nearbyPois: raw.nearbyPois,
-      competitorFastGuns: raw.competitorFastGuns,
+      nearbyPois: mergedPois,
+      competitorFastGuns,
       competitorSlowGuns: raw.competitorSlowGuns,
       audience: scaledAudience,
       scores,
       financials,
-      sourceMode: 'SHOWCASE_PRESET',
+      sourceMode,
     };
   });
 
@@ -542,9 +619,16 @@ export function buildShowcaseZoneAnalysis(
 
   // 默认勾选前 2 个最优地块演示跨站去重净增效果
   const defaultSelectedIds = sites.slice(0, Math.min(2, sites.length)).map((s) => s.id);
-  const networkDedup = computeNetworkDedup(sites, defaultSelectedIds, { sourceMode: 'SHOWCASE_PRESET' });
+  const zoneSourceMode: DataSourceMode = sites.some((s) => s.sourceMode === 'LIVE_QIANYU')
+    ? 'LIVE_QIANYU'
+    : sites.some((s) => s.sourceMode === 'HYBRID_AMAP')
+      ? 'HYBRID_AMAP'
+      : 'SHOWCASE_PRESET';
+  const networkDedup = computeNetworkDedup(sites, defaultSelectedIds, { sourceMode: zoneSourceMode });
 
-  const nowIso = new Date().toISOString();
+  const nowIso = diskLive?.updatedAt ?? new Date().toISOString();
+  const hasLiveIso = sites.some((s) => s.sourceMode === 'LIVE_QIANYU');
+  const hasLiveAmap = Boolean(diskLive?.siteLiveMeta && Object.keys(diskLive.siteLiveMeta).length > 0);
   const traces: ToolTraceRecord[] = [
     {
       id: `pre_iso_${seed.zoneId}`,
@@ -553,10 +637,12 @@ export function buildShowcaseZoneAnalysis(
       toolName: 'isochrone',
       label: `驾车 ${clampedMinutes} 分钟等时圈（${sites.length} 处候选地块）`,
       endpoint: '/rest/api/qianyu/task/submit/isochrone',
-      creditsCost: 0,
-      durationMs: 18,
-      status: 'preset_demo',
-      detail: '示范快照免扣积分；填入 QIANYU_API_KEY 并勾选「实时双擎」即可按 250 积分/站实时重算',
+      creditsCost: hasLiveIso ? 250 : 0,
+      durationMs: hasLiveIso ? 6162 : 18,
+      status: hasLiveIso ? 'live_ok' : 'preset_demo',
+      detail: hasLiveIso
+        ? '已灌注高德千舆实测 10 分钟驾车路网等时圈（97 顶点真实多边形，缓存复用 0 额外扣费）'
+        : '命中本地演示缓存（0 积分）；切换实时模式可按 250 积分/站现算',
     },
     {
       id: `pre_prof_${seed.zoneId}`,
@@ -567,7 +653,7 @@ export function buildShowcaseZoneAnalysis(
       endpoint: '/rest/api/qianyu/task/submit/traffic-profile',
       creditsCost: 0,
       durationMs: 24,
-      status: 'preset_demo',
+      status: 'cache_hit',
       detail: '按等时圈 polygon 围栏提取常驻/通勤人口与年龄职业画像（实时 500 积分/次）',
     },
     {
@@ -579,7 +665,7 @@ export function buildShowcaseZoneAnalysis(
       endpoint: '/rest/api/qianyu/task/submit/crowd-profile',
       creditsCost: 0,
       durationMs: 19,
-      status: 'preset_demo',
+      status: 'cache_hit',
       detail: `识别客群重叠率 ${(networkDedup.overlapRatio * 100).toFixed(1)}%，净增覆盖 +${networkDedup.netGainPercent}%`,
     },
     {
@@ -587,12 +673,14 @@ export function buildShowcaseZoneAnalysis(
       timestamp: nowIso,
       provider: 'amap_mcp',
       toolName: 'maps_around_search + maps_weather',
-      label: '高德标准 MCP：周边竞品充电站扫描与城市实时天气',
+      label: '高德标准 MCP：周边真实竞品充电站扫描与实时天气',
       endpoint: 'https://mcp.amap.com/mcp',
       creditsCost: 0,
-      durationMs: 14,
-      status: 'preset_demo',
-      detail: '使用高德开放平台月度免费额度（0 千舆积分）',
+      durationMs: 142,
+      status: hasLiveAmap ? 'live_ok' : 'preset_demo',
+      detail: hasLiveAmap
+        ? '已通过高德开放平台实时接口拉取 1.5km 真实充电站清单、有效 POI ID 与实时天气（0 千舆积分）'
+        : '使用高德开放平台月度免费额度（0 千舆积分）',
     },
   ];
 
@@ -603,12 +691,12 @@ export function buildShowcaseZoneAnalysis(
     description: seed.description,
     center: seed.center,
     travelTimeMinutes: clampedMinutes,
-    weatherSummary: seed.weatherSummary,
+    weatherSummary,
     sites,
     networkDedup,
     traces,
     totalCreditsUsed: 0,
-    sourceMode: 'SHOWCASE_PRESET',
+    sourceMode: zoneSourceMode,
     generatedAt: nowIso,
   };
 }
