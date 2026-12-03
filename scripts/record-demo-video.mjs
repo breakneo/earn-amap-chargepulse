@@ -24,8 +24,8 @@ const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const FPS = 10;
 const CUE_GAP_SEC = 0.35;
 
-// 严格遵循 2026-12-01 中文配音规范：使用零英文腔旗舰模型 gemini-3.1-flash-tts-preview
-const GEMINI_MODEL = 'gemini-3.1-flash-tts-preview';
+// 严格遵循 2026-12-01 中文配音规范：使用旗舰高保真模型 gemini-3.8-flash-tts（零英文腔，严禁使用带英文腔的 flash-lite-tts）
+const GEMINI_MODEL = 'gemini-3.8-flash-tts';
 const GEMINI_VOICE = 'Sadaltager';
 const GEMINI_STYLE =
   'a warm, articulate, confident Chinese technology product keynote presenter speaking natural standard Mandarin Chinese at a steady moderate pace with clear diction and zero foreign accent';
@@ -137,10 +137,11 @@ async function synthesizeGeminiCueWav(cue, outWavPath) {
     return ffprobeDuration(outWavPath);
   }
 
-  const prompt = `Speak as ${GEMINI_STYLE}: ${cue.tts}`;
+  const maxAllowedDur = Math.max(11.0, cue.tts.length * 0.28);
+  const prompt = `Read the following Mandarin Chinese sentence aloud exactly ONCE (never repeat it), speaking as ${GEMINI_STYLE}:\n${cue.tts}`;
   let lastErr = '';
-  for (let attempt = 1; attempt <= 5; attempt++) {
-    const waitMs = Math.max(0, lastGeminiTs + 6800 - Date.now());
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    const waitMs = Math.max(0, lastGeminiTs + 4200 - Date.now());
     if (waitMs > 0) await sleep(waitMs);
     lastGeminiTs = Date.now();
 
@@ -151,7 +152,7 @@ async function synthesizeGeminiCueWav(cue, outWavPath) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
+            contents: [{ parts: [{ text: attempt <= 3 ? prompt : `请用自然标准的中文普通话仅朗读一遍以下句子，不要重复：${cue.tts}` }] }],
             generationConfig: {
               responseModalities: ['AUDIO'],
               speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: GEMINI_VOICE } } },
@@ -187,8 +188,9 @@ async function synthesizeGeminiCueWav(cue, outWavPath) {
       ]);
       fs.unlinkSync(rawFile);
       const dur = ffprobeDuration(outWavPath);
-      if (dur < 2.0 || dur > 26.0) {
-        lastErr = `abnormal duration ${dur.toFixed(1)}s`;
+      if (dur < 4.0 || dur > maxAllowedDur) {
+        lastErr = `abnormal duration ${dur.toFixed(1)}s (allowed <= ${maxAllowedDur.toFixed(1)}s)`;
+        console.warn(`  [retry ${cue.id} attempt ${attempt}] ${lastErr}`);
         continue;
       }
       fs.copyFileSync(outWavPath, cacheWav);
