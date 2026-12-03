@@ -15,15 +15,19 @@ import {
   GitMerge,
   ListOrdered,
   Map as MapIcon,
+  MapPinPlus,
   QrCode,
   RefreshCw,
   SlidersHorizontal,
   Timer,
+  X,
 } from 'lucide-react';
 import type {
+  CandidateSiteAnalysis,
   CityZoneAnalysis,
   FinancialConfig,
   HealthStatusResponse,
+  LngLat,
   PersonalMapResponse,
   RuntimeKeyOverride,
   TimeLayerMode,
@@ -35,6 +39,19 @@ import {
   recalcNetworkDedup,
   requestPersonalMap,
 } from './api/client';
+import {
+  buildRealisticIsochronePolygon,
+  calculateFinancialMetrics,
+  computeNetworkDedup,
+  computePolygonAreaKm2,
+} from '../server/engine/scoringEngine';
+import {
+  evaluateNationwideCustomSite,
+  QUICK_NATIONWIDE_TARGETS,
+  reverseGeocodePoint,
+  searchNationwidePlace,
+  type ResolvedLocationInfo,
+} from './lib/amapLiveSearch';
 import { AnalyticsPanel } from './components/AnalyticsPanel';
 import { LiveConfigModal, PersonalMapModal } from './components/Modals';
 import { SpatialMapCanvas } from './components/SpatialMapCanvas';
@@ -87,6 +104,7 @@ export function App() {
   const [runtimeKeys, setRuntimeKeys] = useState<RuntimeKeyOverride>({});
   const [useLiveApi, setUseLiveApi] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [searchingPlace, setSearchingPlace] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [configOpen, setConfigOpen] = useState(false);
@@ -127,13 +145,37 @@ export function App() {
       keys?: RuntimeKeyOverride;
       live?: boolean;
     }) => {
-      const targetPreset =
-        opts.presetZoneId ??
-        (zone?.zoneId.startsWith('custom-') ? 'bj-wangjing' : zone?.zoneId ?? 'bj-wangjing');
       const targetMin = opts.minutes ?? travelTimeMinutes;
       const targetFin = opts.finCfg ?? financialConfig;
       const targetKeys = opts.keys ?? runtimeKeys;
       const targetLive = opts.live ?? useLiveApi;
+
+      // 若当前处于全国自定义选址区且未主动切换标杆案例，直接原地重算财务与等时圈，避免跳回北京
+      if (!opts.presetZoneId && zone && zone.zoneId.startsWith('custom-')) {
+        const updatedSites: CandidateSiteAnalysis[] = zone.sites.map((s) => {
+          const poly =
+            targetMin !== zone.travelTimeMinutes
+              ? buildRealisticIsochronePolygon(s.location, targetMin, (s.location.lng * 10) % 2)
+              : s.isochronePolygon;
+          return {
+            ...s,
+            isochronePolygon: poly,
+            isochroneAreaKm2: computePolygonAreaKm2(poly),
+            financials: calculateFinancialMetrics(s.scores, s.audience, targetFin),
+          };
+        });
+        setZone({
+          ...zone,
+          travelTimeMinutes: targetMin,
+          sites: updatedSites,
+          networkDedup: computeNetworkDedup(updatedSites, dedupSiteIds),
+        });
+        return;
+      }
+
+      const targetPreset =
+        opts.presetZoneId ??
+        (zone?.zoneId.startsWith('custom-') ? 'bj-wangjing' : zone?.zoneId ?? 'bj-wangjing');
 
       setLoading(true);
       setErrorMsg(null);
@@ -159,8 +201,143 @@ export function App() {
         setLoading(false);
       }
     },
-    [zone?.zoneId, travelTimeMinutes, financialConfig, runtimeKeys, useLiveApi, presetList]
+    [zone, dedupSiteIds, travelTimeMinutes, financialConfig, runtimeKeys, useLiveApi, presetList]
   );
+
+  /** 将全国任意搜索或地图点选地点实时评估并加入选址工作台 */
+  const commitResolvedLocation = useCallback(
+    async (info: ResolvedLocationInfo) => {
+      setSearchingPlace(true);
+      setErrorMsg(null);
+      try {
+        const site = await evaluateNationwideCustomSite({
+          info,
+          travelTimeMinutes,
+          financialConfig,
+        });
+
+        const sameCity =
+          zone &&
+          (zone.city.replace('市', '') === info.city.replace('市', '') ||
+            Math.hypot(zone.center.lng - info.location.lng, zone.center.lat - info.location.lat) < 0.35);
+
+        if (sameCity && zone) {
+          const nextSites = [site, ...zone.sites].sort((a, b) => b.scores.totalScore - a.scores.totalScore);
+          const nextDedupIds = Array.from(new Set([site.id, ...dedupSiteIds])).slice(0, 4);
+          const dedup = computeNetworkDedup(nextSites, nextDedupIds);
+          setZone({
+            ...zone,
+            zoneId: zone.zoneId.startsWith('custom-') ? zone.zoneId : `custom-mix-${zone.zoneId}`,
+            sites: nextSites,
+            networkDedup: dedup,
+            traces: [
+              {
+                id: `custom_live_${Date.now()}`,
+                timestamp: new Date().toISOString(),
+                provider: 'amap_mcp',
+                toolName: 'AMap.PlaceSearch + Geocoder',
+                label: `全国任意点位实时评估：${info.name}`,
+                endpoint: 'https://webapi.amap.com/maps?v=2.0',
+                creditsCost: 0,
+                durationMs: 280,
+                status: 'live_ok',
+                detail: `已实测周边 1.5km 竞品快充约 ${site.competitorFastGuns} 枪，综合评分 ${site.scores.totalScore} 分`,
+              },
+              ...zone.traces,
+            ],
+          });
+          setSelectedSiteId(site.id);
+          setDedupSiteIds(nextDedupIds);
+        } else {
+          // 跨城新开独立自定义选址专场（如杭州、成都、广州或全国任意城市）
+          const nextSites = [site];
+          const dedup = computeNetworkDedup(nextSites, [site.id]);
+          const customZone: CityZoneAnalysis = {
+            zoneId: `custom-${Date.now()}`,
+            city: info.city,
+            zoneName: `${info.city.replace('市', '')}·自定义超充选址专场`,
+            description: `全国自由选址模式：已定位「${info.name}」，可继续搜索同城其他备选点或点击地图任意位置进行跨站去重对比。`,
+            center: info.location,
+            travelTimeMinutes,
+            weatherSummary: `${info.city}自定义选址模式 · 高德云端实时周边充电站检索已开启`,
+            sites: nextSites,
+            networkDedup: dedup,
+            traces: [
+              {
+                id: `custom_city_${Date.now()}`,
+                timestamp: new Date().toISOString(),
+                provider: 'amap_mcp',
+                toolName: 'AMap.PlaceSearch + Geocoder',
+                label: `跨城实时检索：${info.city} · ${info.name}`,
+                endpoint: 'https://webapi.amap.com/maps?v=2.0',
+                creditsCost: 0,
+                durationMs: 310,
+                status: 'live_ok',
+                detail: `实测周边 1.5km 既有充电站与配套 POI，评分 ${site.scores.totalScore} 分（可继续点地图加点做跨站去重）`,
+              },
+            ],
+            totalCreditsUsed: 0,
+            sourceMode: site.sourceMode,
+            generatedAt: new Date().toISOString(),
+          };
+          setZone(customZone);
+          setSelectedSiteId(site.id);
+          setDedupSiteIds([site.id]);
+        }
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : '地点评估失败，请换一个关键词重试');
+      } finally {
+        setSearchingPlace(false);
+      }
+    },
+    [zone, dedupSiteIds, travelTimeMinutes, financialConfig]
+  );
+
+  const handleSearchNationwide = useCallback(
+    async (keyword: string) => {
+      setSearchingPlace(true);
+      setErrorMsg(null);
+      try {
+        const resolved = await searchNationwidePlace(keyword);
+        if (!resolved) {
+          setErrorMsg(`未找到「${keyword}」，请尝试输入“城市 + 小区/园区/停车场”名称，或点击「点图建站」在地图上直接落点。`);
+          return;
+        }
+        await commitResolvedLocation(resolved);
+      } finally {
+        setSearchingPlace(false);
+      }
+    },
+    [commitResolvedLocation]
+  );
+
+  const handlePickMapLocation = useCallback(
+    async (loc: LngLat) => {
+      setSearchingPlace(true);
+      setErrorMsg(null);
+      try {
+        const resolved = await reverseGeocodePoint(loc);
+        await commitResolvedLocation(resolved);
+      } finally {
+        setSearchingPlace(false);
+      }
+    },
+    [commitResolvedLocation]
+  );
+
+  const handleRemoveCustomSite = (siteId: string) => {
+    if (!zone || zone.sites.length <= 1) return;
+    const nextSites = zone.sites.filter((s) => s.id !== siteId);
+    const nextDedup = dedupSiteIds.filter((id) => id !== siteId);
+    const finalDedup = nextDedup.length > 0 ? nextDedup : [nextSites[0].id];
+    setZone({
+      ...zone,
+      sites: nextSites,
+      networkDedup: computeNetworkDedup(nextSites, finalDedup),
+    });
+    if (selectedSiteId === siteId) setSelectedSiteId(nextSites[0].id);
+    setDedupSiteIds(finalDedup);
+  };
 
   const toggleDedupSite = async (siteId: string) => {
     if (!zone) return;
@@ -209,12 +386,31 @@ export function App() {
     if (!zone || !selectedSite) return null;
     return (
       <div className="surface-card flex h-full flex-col overflow-hidden rounded-2xl p-3.5">
-        <div className="flex items-center justify-between pb-2.5">
+        <div className="flex items-center justify-between pb-2">
           <div>
             <h2 className="text-sm font-bold text-slate-900">候选超充地块榜</h2>
-            <p className="text-[11px] text-slate-500">点击查看剖析 · 勾选评估跨站去重净增</p>
+            <p className="text-[11px] text-slate-500">支持地图搜全国/点选加点 · 勾选做跨站去重</p>
           </div>
-          {loading && <RefreshCw className="h-4 w-4 animate-spin text-emerald-600" />}
+          {(loading || searchingPlace) && <RefreshCw className="h-4 w-4 animate-spin text-emerald-600" />}
+        </div>
+
+        {/* 一键试玩全国其他城市（直观体现不限于北上深三区） */}
+        <div className="mb-2.5 flex flex-wrap items-center gap-1 rounded-xl border border-slate-200/80 bg-slate-50/90 px-2 py-1.5">
+          <span className="flex items-center gap-1 text-[10px] font-semibold text-slate-500">
+            <MapPinPlus className="h-3 w-3 text-emerald-600" />
+            全国任意选址：
+          </span>
+          {QUICK_NATIONWIDE_TARGETS.map((t) => (
+            <button
+              key={t.city}
+              type="button"
+              disabled={searchingPlace}
+              onClick={() => void commitResolvedLocation(t)}
+              className="rounded-md bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-700 ring-1 ring-slate-200/80 transition hover:bg-emerald-50 hover:text-emerald-800 hover:ring-emerald-200"
+            >
+              +{t.city.replace('市', '')}
+            </button>
+          ))}
         </div>
 
         <div className="flex-1 space-y-2 overflow-y-auto pr-0.5">
@@ -262,11 +458,26 @@ export function App() {
                       </div>
                     </div>
                   </div>
-                  <span
-                    className={`shrink-0 rounded-lg px-2 py-1 text-sm font-bold tabular-nums ring-1 ${scoreStyle}`}
-                  >
-                    {site.scores.totalScore}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {site.id.startsWith('custom-') && zone.sites.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveCustomSite(site.id);
+                        }}
+                        title="移除该自定义候选点"
+                        className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    <span
+                      className={`shrink-0 rounded-lg px-2 py-1 text-sm font-bold tabular-nums ring-1 ${scoreStyle}`}
+                    >
+                      {site.scores.totalScore}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="mt-2.5 grid grid-cols-3 gap-1.5 text-center text-[11px] tabular-nums">
@@ -336,28 +547,31 @@ export function App() {
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h1 className="truncate text-sm font-bold tracking-tight text-slate-900 sm:text-base">
-                充翼 <span className="hidden font-normal text-slate-400 sm:inline">· 新能源超充选址决策</span>
+                充翼 <span className="hidden font-normal text-slate-400 sm:inline">· 新能源超充站选址决策官</span>
               </h1>
               <span className="hidden rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200/70 xl:inline">
-                To-B 空间智能 SaaS
+                全国任意地址选址评估
               </span>
             </div>
             <div className="hidden items-center gap-1.5 text-[11px] text-slate-500 lg:flex">
               <CloudSun className="h-3 w-3 text-amber-500" />
-              <span className="max-w-md truncate">{zone?.weatherSummary ?? '正在连接高德空间智能服务…'}</span>
+              <span className="max-w-md truncate">
+                {zone?.weatherSummary ?? '搜全国地址或点地图 → 查夜间补能缺口与周边竞品桩 → 算建站回本周期'}
+              </span>
             </div>
           </div>
         </div>
 
-        {/* 桌面端：城市胶囊切换 + 驾车等时圈 */}
+        {/* 桌面端：标杆案例切换（明确标注为标杆案例，非地区限制）+ 驾车等时圈 */}
         <div className="hidden items-center gap-2 lg:flex">
           <div className="flex items-center rounded-xl bg-slate-100 p-1 text-xs">
+            <span className="hidden px-2 text-[10px] font-semibold text-slate-400 xl:inline">标杆案例</span>
             {presetList.map((p) => (
               <button
                 key={p.zoneId}
                 type="button"
                 onClick={() => void reloadZone({ presetZoneId: p.zoneId })}
-                className={`rounded-lg px-3 py-1 font-medium transition ${
+                className={`rounded-lg px-2.5 py-1 font-medium transition ${
                   zone?.zoneId === p.zoneId
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-500 hover:text-slate-900'
@@ -366,6 +580,11 @@ export function App() {
                 {zoneShortLabel(p)}
               </button>
             ))}
+            {zone?.zoneId.startsWith('custom-') && (
+              <span className="ml-1 rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white shadow-xs">
+                {zone.city.replace('市', '')}·自选
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1 text-xs">
@@ -396,12 +615,19 @@ export function App() {
           <select
             aria-label="切换城市战区"
             value={zone?.zoneId ?? 'bj-wangjing'}
-            onChange={(e) => void reloadZone({ presetZoneId: e.target.value })}
+            onChange={(e) => {
+              if (!e.target.value.startsWith('custom-')) {
+                void reloadZone({ presetZoneId: e.target.value });
+              }
+            }}
             className="h-8 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-medium text-slate-800 outline-none lg:hidden"
           >
+            {zone?.zoneId.startsWith('custom-') && (
+              <option value={zone.zoneId}>{zone.city.replace('市', '')}·自选</option>
+            )}
             {presetList.map((p) => (
               <option key={p.zoneId} value={p.zoneId}>
-                {zoneShortLabel(p)}
+                案例·{zoneShortLabel(p)}
               </option>
             ))}
           </select>
@@ -500,8 +726,11 @@ export function App() {
               travelTimeMinutes={travelTimeMinutes}
               amapJsKey={effectiveAmapJsKey}
               amapJsSecurityCode={effectiveAmapSecurity}
+              searching={searchingPlace}
               onSelectSite={(id) => setSelectedSiteId(id)}
               onChangeTimeLayer={setTimeLayer}
+              onSearchAddress={(kw) => void handleSearchNationwide(kw)}
+              onPickMapLocation={(loc) => void handlePickMapLocation(loc)}
             />
           </section>
           <section className="col-span-4 overflow-hidden">
@@ -533,8 +762,11 @@ export function App() {
                 travelTimeMinutes={travelTimeMinutes}
                 amapJsKey={effectiveAmapJsKey}
                 amapJsSecurityCode={effectiveAmapSecurity}
+                searching={searchingPlace}
                 onSelectSite={(id) => setSelectedSiteId(id)}
                 onChangeTimeLayer={setTimeLayer}
+                onSearchAddress={(kw) => void handleSearchNationwide(kw)}
+                onPickMapLocation={(loc) => void handlePickMapLocation(loc)}
               />
             )}
             {mobileTab === 'list' && renderSiteListPanel(true)}

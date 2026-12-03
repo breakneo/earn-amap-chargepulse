@@ -41,6 +41,76 @@ export function haversineMeters(a: LngLat, b: LngLat): number {
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
+/**
+ * GIS 等时圈轮廓平滑器（去刺猬尖刺 + Chaikin 圆滑细分）
+ * - 真实路网等时圈按放射状采样主干道可达端点，原始顶点数多且在支路/断头路间存在尖锐凹角；
+ * - 本函数通过 2 轮闭合高斯加权移动平均消除离散尖刺，再经 1 轮 Chaikin 切角平滑，
+ *   保留路网各向异性延伸形态的同时，输出 Apple Maps / Mapbox 级别的顺滑驾车可达轮廓。
+ */
+export function smoothIsochronePolygon(polygon: LngLat[]): LngLat[] {
+  if (!Array.isArray(polygon) || polygon.length < 4) return polygon;
+
+  // 去掉闭合末尾与首点重合的冗余点
+  let pts: LngLat[] = [];
+  for (const p of polygon) {
+    if (!Number.isFinite(p.lng) || !Number.isFinite(p.lat)) continue;
+    const prev = pts[pts.length - 1];
+    if (!prev || Math.abs(prev.lng - p.lng) > 1e-7 || Math.abs(prev.lat - p.lat) > 1e-7) {
+      pts.push({ lng: p.lng, lat: p.lat });
+    }
+  }
+  if (
+    pts.length > 3 &&
+    Math.abs(pts[0].lng - pts[pts.length - 1].lng) < 1e-6 &&
+    Math.abs(pts[0].lat - pts[pts.length - 1].lat) < 1e-6
+  ) {
+    pts.pop();
+  }
+  if (pts.length < 4) return polygon;
+
+  // 2 轮 5 点闭合高斯核平滑，柔和消除尖刺但保留主干道伸展方向
+  const kernel = [0.12, 0.22, 0.32, 0.22, 0.12];
+  for (let pass = 0; pass < 2; pass++) {
+    const n = pts.length;
+    const next: LngLat[] = new Array(n);
+    for (let i = 0; i < n; i++) {
+      let lng = 0;
+      let lat = 0;
+      for (let k = -2; k <= 2; k++) {
+        const p = pts[(i + k + n) % n];
+        const w = kernel[k + 2];
+        lng += p.lng * w;
+        lat += p.lat * w;
+      }
+      next[i] = { lng: Number(lng.toFixed(6)), lat: Number(lat.toFixed(6)) };
+    }
+    pts = next;
+  }
+
+  // 1 轮 Chaikin 切角平滑（高顶点时先均匀抽稀至 <=72 点避免过度膨胀）
+  if (pts.length > 72) {
+    const step = pts.length / 72;
+    const sampled: LngLat[] = [];
+    for (let i = 0; i < 72; i++) sampled.push(pts[Math.floor(i * step)]);
+    pts = sampled;
+  }
+  const smooth: LngLat[] = [];
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    smooth.push({
+      lng: Number((a.lng * 0.75 + b.lng * 0.25).toFixed(6)),
+      lat: Number((a.lat * 0.75 + b.lat * 0.25).toFixed(6)),
+    });
+    smooth.push({
+      lng: Number((a.lng * 0.25 + b.lng * 0.75).toFixed(6)),
+      lat: Number((a.lat * 0.25 + b.lat * 0.75).toFixed(6)),
+    });
+  }
+  return smooth;
+}
+
 /** 根据经纬度多边形估算覆盖面积（平方公里，使用局部等距投影鞋带公式） */
 export function computePolygonAreaKm2(polygon: LngLat[]): number {
   if (polygon.length < 3) return 0;

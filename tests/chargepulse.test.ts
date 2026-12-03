@@ -22,6 +22,7 @@ import {
   computePolygonAreaKm2,
   evaluateSiteScores,
   haversineMeters,
+  smoothIsochronePolygon,
 } from '../server/engine/scoringEngine.js';
 import { createApp } from '../server/index.js';
 
@@ -148,6 +149,36 @@ describe('时空选址评分、财务 ROI 与跨站去重算法', () => {
     expect(dedup.overlapRatio).toBeGreaterThanOrEqual(0);
     expect(dedup.overlapRatio).toBeLessThan(0.7);
     expect(dedup.marginalContributions).toHaveLength(2);
+  });
+
+  it('GIS 等时圈轮廓平滑器应彻底消除刺猬尖刺并保持覆盖面积稳定', () => {
+    const zone = buildShowcaseZoneAnalysis('bj-wangjing', 10);
+    const raw = zone.sites[0].isochronePolygon;
+    const smooth = smoothIsochronePolygon(raw);
+    expect(smooth.length).toBeGreaterThanOrEqual(24);
+
+    // 校验锐角尖刺（<50度）数量降至 0
+    let sharpSpikes = 0;
+    for (let i = 0; i < smooth.length; i++) {
+      const prev = smooth[(i - 1 + smooth.length) % smooth.length];
+      const curr = smooth[i];
+      const next = smooth[(i + 1) % smooth.length];
+      const ax = (prev.lng - curr.lng) * 85;
+      const ay = (prev.lat - curr.lat) * 111;
+      const bx = (next.lng - curr.lng) * 85;
+      const by = (next.lat - curr.lat) * 111;
+      const la = Math.hypot(ax, ay);
+      const lb = Math.hypot(bx, by);
+      if (la > 1e-4 && lb > 1e-4) {
+        const cosv = Math.max(-1, Math.min(1, (ax * bx + ay * by) / (la * lb)));
+        if ((Math.acos(cosv) * 180) / Math.PI < 50) sharpSpikes++;
+      }
+    }
+    expect(sharpSpikes).toBe(0);
+    const rawArea = computePolygonAreaKm2(raw);
+    const smoothArea = computePolygonAreaKm2(smooth);
+    expect(smoothArea).toBeGreaterThan(rawArea * 0.8);
+    expect(smoothArea).toBeLessThan(rawArea * 1.2);
   });
 
   it('极高竞品快充枪数时自动触发风险预警与蓝海低分', () => {

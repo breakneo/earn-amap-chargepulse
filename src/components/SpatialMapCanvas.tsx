@@ -6,8 +6,9 @@
  */
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Box, LocateFixed, Minus, Moon, Plus, Sun, Zap } from 'lucide-react';
+import { Box, Crosshair, Loader2, LocateFixed, Minus, Moon, Plus, Search, Sun, Zap } from 'lucide-react';
 import type { CandidateSiteAnalysis, LngLat, TimeLayerMode } from '../../shared/types';
+import { smoothIsochronePolygon } from '../../server/engine/scoringEngine';
 
 interface SpatialMapCanvasProps {
   city: string;
@@ -19,8 +20,11 @@ interface SpatialMapCanvasProps {
   travelTimeMinutes: number;
   amapJsKey?: string;
   amapJsSecurityCode?: string;
+  searching?: boolean;
   onSelectSite: (siteId: string) => void;
   onChangeTimeLayer: (mode: TimeLayerMode) => void;
+  onSearchAddress?: (keyword: string) => void;
+  onPickMapLocation?: (loc: LngLat) => void;
 }
 
 declare global {
@@ -63,8 +67,11 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
   travelTimeMinutes,
   amapJsKey,
   amapJsSecurityCode,
+  searching = false,
   onSelectSite,
   onChangeTimeLayer,
+  onSearchAddress,
+  onPickMapLocation,
 }) => {
   const uid = useId().replace(/:/g, '');
   const nightHeatId = `nightHeat_${uid}`;
@@ -73,10 +80,16 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
 
   const [zoomScale, setZoomScale] = useState(1);
   const [is3D, setIs3D] = useState(true);
+  const [pickMode, setPickMode] = useState(false);
+  const [searchInput, setSearchInput] = useState('');
   const [hoveredPoi, setHoveredPoi] = useState<{ name: string; sub: string; x: number; y: number } | null>(null);
   const [amapLoaded, setAmapLoaded] = useState(false);
   const [amapError, setAmapError] = useState<string | null>(null);
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: 720, height: 640 });
+  const pickModeRef = useRef(false);
+  const onPickRef = useRef(onPickMapLocation);
+  pickModeRef.current = pickMode;
+  onPickRef.current = onPickMapLocation;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const amapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -123,7 +136,7 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
 
     const script = document.createElement('script');
     script.id = scriptId;
-    script.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(amapJsKey.trim())}`;
+    script.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(amapJsKey.trim())}&plugin=AMap.PlaceSearch,AMap.Geocoder`;
     script.async = true;
     script.onload = () => {
       if (window.AMap) {
@@ -185,15 +198,27 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
         offset: new AMap.Pixel(0, -14),
         isCustom: false,
       });
+      // 支持开启「地图点选建站」后，点击全国任意位置即刻落点评估
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      amapInstanceRef.current.on('click', (ev: any) => {
+        if (!pickModeRef.current || !onPickRef.current || !ev?.lnglat) return;
+        const lng = typeof ev.lnglat.getLng === 'function' ? ev.lnglat.getLng() : Number(ev.lnglat.lng);
+        const lat = typeof ev.lnglat.getLat === 'function' ? ev.lnglat.getLat() : Number(ev.lnglat.lat);
+        if (Number.isFinite(lng) && Number.isFinite(lat)) {
+          setPickMode(false);
+          onPickRef.current({ lng: Number(lng.toFixed(6)), lat: Number(lat.toFixed(6)) });
+        }
+      });
     }
 
     const map = amapInstanceRef.current;
+    map.setDefaultCursor(pickMode ? 'crosshair' : 'grab');
     map.clearMap();
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const fitTargets: any[] = [];
 
-    // 1. 绘制等时圈多边形（支持综合/夜间缺口/日间快充三态语义着色）
+    // 1. 绘制经 GIS 平滑去刺处理后的驾车可达等时圈轮廓（支持综合/夜间缺口/日间快充三态语义着色）
     sites.forEach((site, idx) => {
       const isSelected = site.id === selectedSiteId;
       const isDedup = dedupSiteIds.includes(site.id);
@@ -212,16 +237,34 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
         timeLayer === 'night' ? '#10b981' : timeLayer === 'day' ? '#f59e0b' : basePalette.fill;
 
       if (site.isochronePolygon.length >= 3) {
+        const smoothRing = smoothIsochronePolygon(site.isochronePolygon);
         const poly = new AMap.Polygon({
-          path: site.isochronePolygon.map((p) => [p.lng, p.lat]),
+          path: smoothRing.map((p) => [p.lng, p.lat]),
           fillColor,
-          fillOpacity: isSelected ? 0.22 : isDedup ? 0.09 : 0.04,
+          fillOpacity: isSelected ? 0.16 : isDedup ? 0.06 : 0.025,
           strokeColor,
-          strokeWeight: isSelected ? 2.6 : isDedup ? 1.5 : 1,
+          strokeOpacity: isSelected ? 0.82 : isDedup ? 0.45 : 0.25,
+          strokeWeight: isSelected ? 2.4 : isDedup ? 1.4 : 1,
           strokeStyle: isSelected ? 'solid' : 'dashed',
+          lineJoin: 'round',
+          lineCap: 'round',
           zIndex: isSelected ? 25 : 12,
         });
-        poly.on('click', () => onSelectSite(site.id));
+        poly.on('click', (ev: unknown) => {
+          if (pickModeRef.current) {
+            // 点图建站模式下允许穿透多边形落点
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const ll = (ev as any)?.lnglat;
+            if (ll && onPickRef.current) {
+              const lng = typeof ll.getLng === 'function' ? ll.getLng() : Number(ll.lng);
+              const lat = typeof ll.getLat === 'function' ? ll.getLat() : Number(ll.lat);
+              setPickMode(false);
+              onPickRef.current({ lng: Number(lng.toFixed(6)), lat: Number(lat.toFixed(6)) });
+            }
+            return;
+          }
+          onSelectSite(site.id);
+        });
         map.add(poly);
         if (isSelected) fitTargets.push(poly);
       }
@@ -321,7 +364,7 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
     } else {
       map.panTo([selected.location.lng, selected.location.lat]);
     }
-  }, [amapLoaded, sites, selectedSiteId, dedupSiteIds, timeLayer, city, zoneName, onSelectSite, is3D]);
+  }, [amapLoaded, sites, selectedSiteId, dedupSiteIds, timeLayer, city, zoneName, onSelectSite, is3D, pickMode]);
 
   const projection = useMemo(() => {
     const allPts: LngLat[] = [];
@@ -411,43 +454,94 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
 
   return (
     <div ref={containerRef} className="surface-card relative h-full w-full overflow-hidden rounded-2xl map-paper-grid">
-      {/* 顶部悬浮信息胶囊 + 日夜图层切换 */}
-      <div className="pointer-events-none absolute top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2">
-        <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-slate-200/90 bg-white/95 px-3 py-1.5 shadow-sm backdrop-blur">
-          <span className="h-2 w-2 rounded-full bg-emerald-500" />
-          <span className="max-w-[165px] truncate text-xs font-semibold text-slate-900 sm:max-w-none">
-            {zoneName}
-          </span>
-          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 tabular-nums">
-            驾车 {travelTimeMinutes} 分钟等时圈
-          </span>
-          <span className="hidden text-[11px] font-medium text-emerald-700 xl:inline">
-            {amapLoaded ? `高德 JSAPI 2.0 · ${is3D ? '3D 建筑' : '2D 平面'}` : `GCJ-02 · ${projection.centerLabel}`}
-          </span>
+      {/* 顶部悬浮搜索栏（支持全国任意地点搜索与地图自由点选建站）+ 日夜图层切换 */}
+      <div className="pointer-events-none absolute top-3 left-3 right-3 z-20 flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* 全国任意地址一键搜索与地图点选 */}
+          {onSearchAddress && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (searchInput.trim()) {
+                  onSearchAddress(searchInput.trim());
+                }
+              }}
+              className="pointer-events-auto flex min-w-0 flex-1 items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/95 py-1 pr-1 pl-3 shadow-sm backdrop-blur sm:max-w-md"
+            >
+              <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <input
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="搜全国任意城市/小区/停车场建超充站…"
+                className="min-w-0 flex-1 bg-transparent text-xs text-slate-900 placeholder:text-slate-400 outline-none"
+              />
+              <button
+                type="submit"
+                disabled={searching || !searchInput.trim()}
+                className="flex shrink-0 items-center gap-1 rounded-full bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-slate-800 disabled:opacity-40"
+              >
+                {searching ? <Loader2 className="h-3 w-3 animate-spin" /> : '评估'}
+              </button>
+              {onPickMapLocation && amapLoaded && (
+                <button
+                  type="button"
+                  onClick={() => setPickMode((v) => !v)}
+                  title="开启后点击地图任意位置即刻评估建站"
+                  className={`flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                    pickMode
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Crosshair className="h-3 w-3" />
+                  <span>{pickMode ? '请点地图' : '点图建站'}</span>
+                </button>
+              )}
+            </form>
+          )}
+
+          <div className="pointer-events-auto hidden items-center rounded-full border border-slate-200/90 bg-white/95 p-0.5 shadow-sm backdrop-blur sm:flex">
+            {(
+              [
+                { id: 'combined', label: '综合', icon: Zap },
+                { id: 'night', label: '夜间缺口', icon: Moon },
+                { id: 'day', label: '日间快充', icon: Sun },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onChangeTimeLayer(id)}
+                className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition ${
+                  timeLayer === id
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="h-3 w-3" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="pointer-events-auto hidden items-center rounded-full border border-slate-200/90 bg-white/95 p-0.5 shadow-sm backdrop-blur sm:flex">
-          {(
-            [
-              { id: 'combined', label: '综合', icon: Zap },
-              { id: 'night', label: '夜间缺口', icon: Moon },
-              { id: 'day', label: '日间快充', icon: Sun },
-            ] as const
-          ).map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => onChangeTimeLayer(id)}
-              className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition ${
-                timeLayer === id
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Icon className="h-3 w-3" />
-              <span>{label}</span>
-            </button>
-          ))}
+        {/* 次级状态轻胶囊：当前区域 + 驾车可达等时圈 + 点图引导 */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/90 px-2.5 py-1 text-[11px] shadow-xs backdrop-blur">
+            <span className="h-2 w-2 rounded-full bg-emerald-500" />
+            <span className="max-w-[175px] truncate font-semibold text-slate-800 sm:max-w-none">{zoneName}</span>
+            <span className="text-slate-400">·</span>
+            <span className="font-medium text-slate-600 tabular-nums">驾车 {travelTimeMinutes} 分钟可达轮廓</span>
+            <span className="hidden text-emerald-700 xl:inline">
+              · {amapLoaded ? `高德 JSAPI 2.0 ${is3D ? '3D' : '2D'}` : projection.centerLabel}
+            </span>
+          </div>
+          {pickMode && (
+            <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white shadow-sm">
+              <Crosshair className="h-3 w-3" />
+              <span>点击地图任意位置，即刻评估在此建超充站的客流与回本周期</span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -491,7 +585,7 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
             const isDedup = dedupSiteIds.includes(site.id);
             const palette = ISOCHRONE_PALETTE[idx % ISOCHRONE_PALETTE.length];
             const centerXY = projection.toXY(site.location);
-            const polyStr = site.isochronePolygon
+            const polyStr = smoothIsochronePolygon(site.isochronePolygon)
               .map((pt) => {
                 const { x, y } = projection.toXY(pt);
                 return `${x.toFixed(1)},${y.toFixed(1)}`;
@@ -518,9 +612,11 @@ export const SpatialMapCanvas: React.FC<SpatialMapCanvasProps> = ({
                   <polygon
                     points={polyStr}
                     fill={palette.fill}
-                    fillOpacity={isSelected ? 0.16 : isDedup ? 0.08 : 0.03}
+                    fillOpacity={isSelected ? 0.14 : isDedup ? 0.06 : 0.025}
                     stroke={palette.stroke}
-                    strokeWidth={isSelected ? 2.4 : isDedup ? 1.4 : 1}
+                    strokeWidth={isSelected ? 2.2 : isDedup ? 1.3 : 1}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
                     strokeDasharray={isSelected ? undefined : '5 4'}
                   />
                 )}
