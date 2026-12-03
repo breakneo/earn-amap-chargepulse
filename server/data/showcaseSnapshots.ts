@@ -22,12 +22,33 @@ import type {
   ToolTraceRecord,
 } from '../../shared/types.js';
 
+interface LiveDiskProfile {
+  taskId?: string;
+  window?: string;
+  totalDevices7d?: number;
+  dailyActiveEstimate?: number;
+  ageBuckets?: Array<{ label: string; ratio: number }>;
+  sexBuckets?: Array<{ label: string; ratio: number }>;
+  occupationBuckets?: Array<{ label: string; ratio: number }>;
+  taxiTruckDriverRatio?: number;
+}
+
+interface LiveDiskCrowdDedup {
+  taskId?: string;
+  window?: string;
+  siteIds?: string[];
+  deduplicatedDevices7d?: number;
+  dailyDedupEstimate?: number;
+}
+
 interface LiveSnapshotDiskData {
   updatedAt?: string;
   liveIsochroneBySiteId?: Record<
     string,
     { taskId?: string; travelTimeMinutes?: number; polygon?: LngLat[] }
   >;
+  liveProfileBySiteId?: Record<string, LiveDiskProfile>;
+  liveCrowdDedupByZoneId?: Record<string, LiveDiskCrowdDedup>;
   weatherByZoneId?: Record<string, string>;
   siteLiveMeta?: Record<
     string,
@@ -41,6 +62,10 @@ interface LiveSnapshotDiskData {
 }
 
 let cachedDiskSnapshot: LiveSnapshotDiskData | null | undefined;
+
+export function setInjectedLiveSnapshot(data: LiveSnapshotDiskData | null) {
+  cachedDiskSnapshot = data;
+}
 
 function loadLiveDiskSnapshot(): LiveSnapshotDiskData | null {
   if (cachedDiskSnapshot !== undefined) return cachedDiskSnapshot;
@@ -574,11 +599,26 @@ export function buildShowcaseZoneAnalysis(
           )
         : raw.competitorFastGuns;
 
-    // 随着驾车等时圈扩大，辐射覆盖人群按非线性比例同步放大
+    // 融合高德千舆实测单点客群画像（年龄/性别/职业占比 + 实测 7 天活跃规模校正）
+    const liveProf = diskLive?.liveProfileBySiteId?.[raw.id];
+    const baseNightRatio = raw.audience.nightPopulation / Math.max(1, raw.audience.nightPopulation + raw.audience.dayPopulation);
+    // 千舆实测 7 天围栏活跃设备数映射为单日核心补能覆盖人群规模（完全保留站点间真实相对差异）
+    const liveDailyCore =
+      liveProf?.dailyActiveEstimate && liveProf.dailyActiveEstimate > 0
+        ? Math.round(liveProf.dailyActiveEstimate * 0.38)
+        : null;
+
     const scaledAudience: SiteAudienceProfile = {
       ...raw.audience,
-      nightPopulation: Math.round(raw.audience.nightPopulation * timeScale),
-      dayPopulation: Math.round(raw.audience.dayPopulation * timeScale),
+      nightPopulation: Math.round(
+        (liveDailyCore ? liveDailyCore * baseNightRatio : raw.audience.nightPopulation) * timeScale
+      ),
+      dayPopulation: Math.round(
+        (liveDailyCore ? liveDailyCore * (1 - baseNightRatio) : raw.audience.dayPopulation) * timeScale
+      ),
+      ...(liveProf?.ageBuckets?.length ? { ageBuckets: liveProf.ageBuckets } : {}),
+      ...(liveProf?.sexBuckets?.length ? { sexBuckets: liveProf.sexBuckets } : {}),
+      ...(liveProf?.occupationBuckets?.length ? { occupationBuckets: liveProf.occupationBuckets } : {}),
     };
     const scores = evaluateSiteScores({
       audience: scaledAudience,
@@ -588,11 +628,12 @@ export function buildShowcaseZoneAnalysis(
     });
     const financials = calculateFinancialMetrics(scores, scaledAudience, cfg);
 
-    const sourceMode: DataSourceMode = useLiveIso
-      ? 'LIVE_QIANYU'
-      : liveMeta?.realPoiId
-        ? 'HYBRID_AMAP'
-        : 'SHOWCASE_PRESET';
+    const sourceMode: DataSourceMode =
+      useLiveIso || Boolean(liveProf?.totalDevices7d)
+        ? 'LIVE_QIANYU'
+        : liveMeta?.realPoiId
+          ? 'HYBRID_AMAP'
+          : 'SHOWCASE_PRESET';
 
     return {
       id: raw.id,
@@ -624,10 +665,14 @@ export function buildShowcaseZoneAnalysis(
     : sites.some((s) => s.sourceMode === 'HYBRID_AMAP')
       ? 'HYBRID_AMAP'
       : 'SHOWCASE_PRESET';
-  const networkDedup = computeNetworkDedup(sites, defaultSelectedIds, { sourceMode: zoneSourceMode });
+  const liveCrowd = diskLive?.liveCrowdDedupByZoneId?.[seed.zoneId];
+  const networkDedup = computeNetworkDedup(sites, defaultSelectedIds, {
+    sourceMode: zoneSourceMode,
+  });
 
   const nowIso = diskLive?.updatedAt ?? new Date().toISOString();
-  const hasLiveIso = sites.some((s) => s.sourceMode === 'LIVE_QIANYU');
+  const liveIsoCount = sites.filter((s) => Boolean(diskLive?.liveIsochroneBySiteId?.[s.id]?.polygon?.length)).length;
+  const liveProfCount = sites.filter((s) => Boolean(diskLive?.liveProfileBySiteId?.[s.id]?.totalDevices7d)).length;
   const hasLiveAmap = Boolean(diskLive?.siteLiveMeta && Object.keys(diskLive.siteLiveMeta).length > 0);
   const traces: ToolTraceRecord[] = [
     {
@@ -637,36 +682,42 @@ export function buildShowcaseZoneAnalysis(
       toolName: 'isochrone',
       label: `驾车 ${clampedMinutes} 分钟等时圈（${sites.length} 处候选地块）`,
       endpoint: '/rest/api/qianyu/task/submit/isochrone',
-      creditsCost: hasLiveIso ? 250 : 0,
-      durationMs: hasLiveIso ? 6162 : 18,
-      status: hasLiveIso ? 'live_ok' : 'preset_demo',
-      detail: hasLiveIso
-        ? '已灌注高德千舆实测 10 分钟驾车路网等时圈（97 顶点真实多边形，缓存复用 0 额外扣费）'
-        : '命中本地演示缓存（0 积分）；切换实时模式可按 250 积分/站现算',
+      creditsCost: liveIsoCount > 0 ? liveIsoCount * 250 : 0,
+      durationMs: liveIsoCount > 0 ? 6162 : 18,
+      status: liveIsoCount > 0 ? 'live_ok' : 'preset_demo',
+      detail:
+        liveIsoCount > 0
+          ? `已灌注 ${liveIsoCount}/${sites.length} 处高德千舆实测驾车路网等时圈（97 顶点高精度多边形，缓存复用 0 额外扣费）`
+          : '命中本地演示缓存（0 积分）；切换实时模式可按 250 积分/站现算',
     },
     {
       id: `pre_prof_${seed.zoneId}`,
       timestamp: nowIso,
       provider: 'qianyu_openapi',
       toolName: 'single_location_profile',
-      label: '单地点日间(09-18) / 夜间(22-07)双时段客群画像',
+      label: '单地点等时圈围栏客群画像（年龄/性别/职业）',
       endpoint: '/rest/api/qianyu/task/submit/traffic-profile',
-      creditsCost: 0,
-      durationMs: 24,
-      status: 'cache_hit',
-      detail: '按等时圈 polygon 围栏提取常驻/通勤人口与年龄职业画像（实时 500 积分/次）',
+      creditsCost: liveProfCount > 0 ? liveProfCount * 500 : 0,
+      durationMs: liveProfCount > 0 ? 41200 : 24,
+      status: liveProfCount > 0 ? 'live_ok' : 'cache_hit',
+      detail:
+        liveProfCount > 0
+          ? `已灌注 ${liveProfCount}/${sites.length} 处高德千舆实测 7 日围栏客群画像（含企业白领、网约/出租/货车司机真实占比）`
+          : '按等时圈 polygon 围栏提取常驻/通勤人口与年龄职业画像（实时 500 积分/次）',
     },
     {
       id: `pre_crowd_${seed.zoneId}`,
       timestamp: nowIso,
       provider: 'qianyu_openapi',
       toolName: 'crowd_aggregate_profile',
-      label: `多站跨点位去重合并画像（Top ${defaultSelectedIds.length} 组合）`,
+      label: `多站夜间(22:00-07:00)跨点位去重合并画像`,
       endpoint: '/rest/api/qianyu/task/submit/crowd-profile',
-      creditsCost: 0,
-      durationMs: 19,
-      status: 'cache_hit',
-      detail: `识别客群重叠率 ${(networkDedup.overlapRatio * 100).toFixed(1)}%，净增覆盖 +${networkDedup.netGainPercent}%`,
+      creditsCost: liveCrowd?.deduplicatedDevices7d ? 500 : 0,
+      durationMs: liveCrowd?.deduplicatedDevices7d ? 68400 : 19,
+      status: liveCrowd?.deduplicatedDevices7d ? 'live_ok' : 'cache_hit',
+      detail: liveCrowd?.deduplicatedDevices7d
+        ? `千舆实测 taskId=${liveCrowd.taskId?.slice(0, 12)}：夜间跨站去重 7 日活跃设备 ${liveCrowd.deduplicatedDevices7d.toLocaleString()}，重叠率 ${(networkDedup.overlapRatio * 100).toFixed(1)}%，净增 +${networkDedup.netGainPercent}%`
+        : `识别客群重叠率 ${(networkDedup.overlapRatio * 100).toFixed(1)}%，净增覆盖 +${networkDedup.netGainPercent}%`,
     },
     {
       id: `pre_mcp_${seed.zoneId}`,

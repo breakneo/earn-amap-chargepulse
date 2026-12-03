@@ -4,4 +4,5 @@ dist/
 .env.local
 .cache/
 *.log
+*.mp4
 .DS_Store
